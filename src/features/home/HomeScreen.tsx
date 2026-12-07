@@ -21,6 +21,7 @@ import { buildTodaysPlan, type PlanItem } from './buildTodaysPlan';
 import ReflectionCard from './ReflectionCard';
 import BiggestHurdleCard from './BiggestHurdleCard';
 import DueAssignmentsCard from './DueAssignmentsCard';
+import UrgentTasksCard from './UrgentTasksCard';
 
 function StreakBadge() {
   const streaks = useAppStore(selectStreaks);
@@ -78,6 +79,7 @@ export default function HomeScreen() {
           <StreakBadge />
         </View>
 
+        <UrgentTasksCard />
         <DueAssignmentsCard />
 
         {isEvening ? (
