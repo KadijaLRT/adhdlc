@@ -91,3 +91,21 @@ input:focus, textarea:focus, select:focus {
 @keyframes toastIn { from { transform: translateY(10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* Looping exercise form visual animations (respects reduced-motion setting) */
+@keyframes mv-squat { 0%, 100% { transform: translateY(0); } 45%, 55% { transform: translateY(6px); } }
+@keyframes mv-lunge { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(5px); } }
+@keyframes mv-bridge { 0%, 100% { transform: translateY(3px); } 45%, 55% { transform: translateY(-4px); } }
+@keyframes mv-pushup { 0%, 100% { transform: translateY(-2px); } 45%, 55% { transform: translateY(5px); } }
+@keyframes mv-plank { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(0.95); } }
+@keyframes mv-pull { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+@keyframes mv-carry { 0%, 100% { transform: translateX(-2px); } 50% { transform: translateX(2px); } }
+.mv-anim { transform-origin: 50% 85%; animation-duration: 2.6s; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+.mv-squat { animation-name: mv-squat; }
+.mv-lunge { animation-name: mv-lunge; }
+.mv-bridge { animation-name: mv-bridge; }
+.mv-pushup { animation-name: mv-pushup; }
+.mv-plank { animation-name: mv-plank; }
+.mv-pull { animation-name: mv-pull; }
+.mv-carry { animation-name: mv-carry; }
+.reduced-motion .mv-anim { animation: none !important; }

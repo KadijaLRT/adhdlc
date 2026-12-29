@@ -357,6 +357,7 @@ function applyThemeAndMotion() {
 const BODY_GOALS = {
   gain_weight: {
     label: 'Gain Weight & Build Mass', sets: 4, reps: '8–10', restSecs: 90,
+    recommendedCount: 5, sessionVolNote: '5 exercises × 4 sets = 20 hard sets (~45–55 min; avoids junk volume)',
     rir: '1–3 RIR', load: '67–80% 1RM', weeklySets: '10+ sets/muscle/wk',
     progression: 'Double progression: once you hit 10 clean reps across all sets, add 2.5–5 lb next session.',
     calTarget: 2450, proTarget: 135,
@@ -364,6 +365,7 @@ const BODY_GOALS = {
   },
   build_muscle: {
     label: 'Build Muscle / Hypertrophy', sets: 3, reps: '8–12', restSecs: 90,
+    recommendedCount: 6, sessionVolNote: '6 exercises × 3 sets = 18 hard sets (~45–55 min; balanced angles)',
     rir: '1–3 RIR', load: '67–85% 1RM', weeklySets: '10–16 sets/muscle/wk',
     progression: 'Add 1–2 reps per set over time; increase load slightly when hitting 12 clean reps.',
     calTarget: 2150, proTarget: 125,
@@ -371,6 +373,7 @@ const BODY_GOALS = {
   },
   strength: {
     label: 'Get Stronger', sets: 4, reps: '4–6', restSecs: 180,
+    recommendedCount: 4, sessionVolNote: '4 compound-first lifts × 4 sets = 16 hard sets (protects CNS quality)',
     rir: '1–2 RIR', load: '80–90% 1RM', weeklySets: '6–12 heavy sets/lift/wk',
     progression: 'Keep form crisp with full rest (2–5 min on big lifts). Add 5 lb when all sets hit 6 clean reps.',
     calTarget: 2200, proTarget: 125,
@@ -378,6 +381,7 @@ const BODY_GOALS = {
   },
   lose_fat: {
     label: 'Lean Out & Preserve Muscle', sets: 3, reps: '8–12', restSecs: 90,
+    recommendedCount: 5, sessionVolNote: '5 exercises × 3 sets = 15 hard sets (preserves lean mass in a deficit)',
     rir: '2–3 RIR', load: '65–80% 1RM', weeklySets: '8–12 sets/muscle/wk',
     progression: 'Maintain strength and reps during a modest calorie deficit so weight lost comes from fat, not muscle.',
     calTarget: 1750, proTarget: 120,
@@ -385,6 +389,7 @@ const BODY_GOALS = {
   },
   endurance: {
     label: 'Energy & Muscular Endurance', sets: 3, reps: '15–20', restSecs: 45,
+    recommendedCount: 7, sessionVolNote: '7 lighter exercises × 3 sets (broader conditioning with short rests)',
     rir: '2–4 RIR', load: '<67% 1RM', weeklySets: '6–10 sets/muscle/wk',
     progression: 'Reduce rest slightly or add 2–3 reps per set before raising resistance.',
     calTarget: 2050, proTarget: 110,
@@ -392,6 +397,7 @@ const BODY_GOALS = {
   },
   mobility: {
     label: 'Mobility & Joint Health', sets: 2, reps: '8–10 slow', restSecs: 45,
+    recommendedCount: 5, sessionVolNote: '5 controlled drills × 2 sets (quality ROM without fatigue)',
     rir: '3–4 RIR', load: 'Light / BW', weeklySets: '2–4×/wk gentle',
     progression: 'Expand pain-free range of motion and slow end-range control before adding load.',
     calTarget: 2000, proTarget: 100,
@@ -407,9 +413,45 @@ const WARMUP_BY_GROUP = {
   Core: { id: 'wu-core', phase: 'Stabilize', name: 'Gentle Cat-Cow + Dead Bug Brace', time: '45 sec', fig: 'bridge', group: 'Core', desc: 'Warm the thoracic/lumbar spine and practice bracing before loading your trunk.' }
 };
 
+// Computes weight-, experience-, and frequency-adjusted targets (ACSM / ISSN evidence-based)
+// Intentionally omits somatotypes ("body type"), which lack evidence for altering set/rep prescriptions.
+function getPersonalizedTargets(prefs) {
+  const p = prefs || state.fitnessPrefs || {};
+  const k = p.goalKey || 'gain_weight';
+  const base = BODY_GOALS[k] || BODY_GOALS.gain_weight;
+  const wt = Number(p.currentWeightLb) > 60 && Number(p.currentWeightLb) < 500 ? Number(p.currentWeightLb) : null;
+  const exp = p.experience || 'beginner';
+  const days = Math.max(2, Math.min(6, Number(p.daysPerWeek) || 3));
+
+  // Experience modulates sets/exercise (beginners grow well on lower volume; advanced need more)
+  let adjSets = base.sets;
+  if (exp === 'beginner') adjSets = Math.max(2, base.sets - 1);
+  else if (exp === 'advanced' && (k === 'gain_weight' || k === 'build_muscle')) adjSets = Math.min(5, base.sets + 1);
+
+  // Weight + weekly frequency refine calorie & protein targets
+  let calTarget = base.calTarget;
+  let proTarget = base.proTarget;
+  if (wt) {
+    const mult = days <= 2 ? 13.5 : days === 3 ? 14.5 : days === 4 ? 15.5 : 16.5;
+    const maint = wt * mult;
+    const delta = k === 'gain_weight' ? 350 : k === 'lose_fat' ? -350 : k === 'build_muscle' ? 150 : 0;
+    calTarget = Math.max(1200, Math.round((maint + delta) / 50) * 50);
+    const proPerLb = (k === 'gain_weight' || k === 'build_muscle' || k === 'lose_fat') ? 0.8 : (k === 'mobility' ? 0.65 : 0.73);
+    proTarget = Math.max(60, Math.round((wt * proPerLb) / 5) * 5);
+  }
+
+  // Exercise count reflects goal + experience + frequency
+  let recCount = base.recommendedCount || 5;
+  if (days >= 4 && k === 'gain_weight') recCount = 5;
+  const totalHardSets = recCount * adjSets;
+  const expLabel = exp === 'beginner' ? 'Beginner' : exp === 'advanced' ? 'Advanced' : 'Intermediate';
+  const sessionVolNote = `${recCount} exercises × ${adjSets} sets = ${totalHardSets} hard sets (${expLabel}, ${days}×/wk)`;
+
+  return { ...base, sets: adjSets, calTarget, proTarget, recommendedCount: recCount, sessionVolNote, currentWeightLb: wt, experience: exp, daysPerWeek: days };
+}
+
 function getGoalSpec() {
-  const k = state.fitnessPrefs?.goalKey || 'gain_weight';
-  return BODY_GOALS[k] || BODY_GOALS.gain_weight;
+  return getPersonalizedTargets(state.fitnessPrefs);
 }
 
 // NSCA RAMP sequence: Raise -> Activate/Mobilize (matched to session groups) -> Potentiate (ramp-up set)
@@ -532,7 +574,14 @@ function renderMoveSVG(key) {
     pull: `<circle cx="32" cy="14" r="5" class="${fill}"/><path d="M32 19 L32 37 L24 54 M32 37 L40 54 M32 23 L19 16 M32 23 L45 16" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" class="${c}"/>`,
     carry: `<circle cx="32" cy="13" r="5" class="${fill}"/><path d="M32 18 L32 37 L26 55 M32 37 L38 55 M32 23 L22 34 M32 23 L42 34" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" class="${c}"/><rect x="19" y="33" width="6" height="5" rx="1.5" class="${fill}"/><rect x="39" y="33" width="6" height="5" rx="1.5" class="${fill}"/>`
   };
-  return `<div class="w-14 h-14 rounded-xl surface-muted flex items-center justify-center shrink-0"><svg viewBox="0 0 64 64" class="w-11 h-11" aria-hidden="true">${shapes[key] || shapes.carry}</svg></div>`;
+  const animCls = shapes[key] ? `mv-${key}` : 'mv-carry';
+  return `<div class="w-14 h-14 rounded-xl surface-muted flex items-center justify-center shrink-0 overflow-hidden"><svg viewBox="0 0 64 64" class="w-11 h-11" aria-hidden="true"><g class="mv-anim ${animCls}">${shapes[key] || shapes.carry}</g></svg></div>`;
+}
+
+function getFormVideoUrl(name, kind = 'exercise') {
+  const clean = String(name || '').replace(/^Ramp-Up Sets:\s*/i, '').trim();
+  const suffix = kind === 'stretch' ? 'stretch proper form demo' : kind === 'warmup' ? 'dynamic warmup form' : 'proper form tutorial short';
+  return `https://www.youtube.com/results?search_query=${encodeURIComponent(clean + ' ' + suffix)}`;
 }
 
 /* Round-Robin Workout Generator (strictly honors equipment, preset, rehab exclusions & groups) */
@@ -541,7 +590,8 @@ function generateWorkoutRoundRobin(prefs, presetKey) {
   const preset = WORKOUT_PRESETS[pKey] || WORKOUT_PRESETS.full_body;
   const eq = prefs.equipment || 'bodyweight';
   const groups = preset.groups || prefs.groups || ['Legs', 'Push', 'Pull', 'Core'];
-  const target = preset.count || Number(prefs.exercisesPerDay) || 6;
+  const gSpecForCount = getPersonalizedTargets(prefs);
+  const target = preset.count ? preset.count : (gSpecForCount.recommendedCount || Number(prefs.exercisesPerDay) || 6);
   const pool = getAllowedPool(prefs);
   const fallbackPool = pool.length ? pool : EXERCISE_DB.filter(ex => eq === 'bodyweight' ? ex.equipment === 'bodyweight' : true);
 
@@ -577,7 +627,7 @@ function generateWorkoutRoundRobin(prefs, presetKey) {
       if (selected.length >= target) break;
       const item = buckets[g] && buckets[g][round];
       if (item && !selected.some(s => s.id === item.id)) {
-        const gSpec = getGoalSpec();
+        const gSpec = getPersonalizedTargets(prefs);
         selected.push({ ...item, sets: gSpec.sets, reps: gSpec.reps });
       }
     }
@@ -1834,6 +1884,7 @@ function renderWkSession() {
         <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full surface-muted text-muted shrink-0">${getGoalSpec().sets} × ${getGoalSpec().reps} · ${getGoalSpec().restSecs}s rest · ${escapeHtml(getGoalSpec().rir)}</span>
       </div>
       <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">
+        <span><strong class="text-slate-700 dark:text-slate-200">Session dose:</strong> ${escapeHtml(getGoalSpec().sessionVolNote || `${getGoalSpec().recommendedCount} exercises`)}</span>
         <span><strong class="text-slate-700 dark:text-slate-200">Load:</strong> ${escapeHtml(getGoalSpec().load)}</span>
         <span><strong class="text-slate-700 dark:text-slate-200">Weekly target:</strong> ${escapeHtml(getGoalSpec().weeklySets)}</span>
         <span><strong class="text-slate-700 dark:text-slate-200">Progression:</strong> ${escapeHtml(getGoalSpec().progression)}</span>
@@ -1861,6 +1912,7 @@ function renderWkSession() {
                 <span class="text-[10px] font-semibold text-warm-600 shrink-0">${w.time}</span>
               </div>
               <p class="text-[11px] text-muted mt-0.5 leading-snug">${escapeHtml(w.desc)}</p>
+              <a href="${getFormVideoUrl(w.name, 'warmup')}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="inline-flex items-center gap-1 text-[10px] font-semibold text-accent hover:underline mt-1"><i data-lucide="play-circle" class="w-3 h-3"></i>Watch form</a>
             </div>
           </div>`;
           }).join('')}
@@ -1879,7 +1931,10 @@ function renderWkSession() {
             <div class="flex-1 min-w-0">
               <div class="flex items-center justify-between gap-1">
                 <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-accent-soft text-accent">${i + 1}. ${ex.group}</span>
-                <button data-swap-ex="${i}" title="Swap this exercise" class="px-2 py-1 rounded-lg text-[11px] font-semibold surface-muted hover:opacity-80 flex items-center gap-1"><i data-lucide="arrow-left-right" class="w-3 h-3"></i>Swap</button>
+                <div class="flex items-center gap-1">
+                  <a href="${getFormVideoUrl(ex.name, 'exercise')}" target="_blank" rel="noopener noreferrer" title="Watch proper form video" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent hover:opacity-85 flex items-center gap-1"><i data-lucide="play-circle" class="w-3 h-3"></i>Form</a>
+                  <button data-swap-ex="${i}" title="Swap this exercise" class="px-2 py-1 rounded-lg text-[11px] font-semibold surface-muted hover:opacity-80 flex items-center gap-1"><i data-lucide="arrow-left-right" class="w-3 h-3"></i>Swap</button>
+                </div>
               </div>
               <h4 class="text-sm font-bold mt-1 leading-tight">${escapeHtml(ex.name)}</h4>
               <p class="text-xs text-muted">${checks.length} sets × ${ex.reps} · ${escapeHtml(getGoalSpec().rir)} · ${ex.equipment}</p>
@@ -1931,6 +1986,7 @@ function renderWkStretch() {
       <div class="flex justify-center">${renderMoveSVG(cur.fig)}</div>
       <h3 class="text-lg font-bold">${escapeHtml(cur.name)}</h3>
       <p class="text-sm text-muted">${escapeHtml(cur.desc)}</p>
+      <div><a href="${getFormVideoUrl(cur.name, 'stretch')}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-accent-soft text-accent hover:opacity-85"><i data-lucide="play-circle" class="w-3.5 h-3.5"></i>Watch Form Demo</a></div>
       <div id="stretch-timer-disp" class="text-4xl font-bold tabular-nums text-sage-600 dark:text-emerald-300">${disp}s</div>
       <div class="progress-bar-track h-2.5"><div id="stretch-timer-bar" class="h-full bg-sage-500 rounded-full transition-all" style="width:${pct}%"></div></div>
       <div class="flex items-center justify-center gap-2 pt-2">
@@ -2005,6 +2061,27 @@ function renderWkPrefs() {
       </select>
       <p class="text-[11px] text-muted mt-1">${escapeHtml(getGoalSpec().tip)}</p>
     </div>
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+      <div>
+        <label class="block text-xs font-semibold text-muted mb-1">Current Weight (lb)</label>
+        <input id="pf-weight-lb" type="number" step="0.5" min="60" max="500" value="${escapeHtml(state.fitnessPrefs.currentWeightLb || '')}" placeholder="e.g. 140" class="w-full px-3 py-2 rounded-xl text-sm" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-muted mb-1">Experience Level</label>
+        <select id="pf-experience" class="w-full px-3 py-2 rounded-xl text-sm">
+          <option value="beginner" ${(state.fitnessPrefs.experience || 'beginner') === 'beginner' ? 'selected' : ''}>Beginner (&lt;6 mo)</option>
+          <option value="intermediate" ${state.fitnessPrefs.experience === 'intermediate' ? 'selected' : ''}>Intermediate (6 mo–2 yr)</option>
+          <option value="advanced" ${state.fitnessPrefs.experience === 'advanced' ? 'selected' : ''}>Advanced (2+ yr)</option>
+        </select>
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-muted mb-1">Training Days / Wk</label>
+        <select id="pf-days-wk" class="w-full px-3 py-2 rounded-xl text-sm">
+          ${[2, 3, 4, 5].map(d => `<option value="${d}" ${(Number(state.fitnessPrefs.daysPerWeek) || 3) === d ? 'selected' : ''}>${d} days / wk</option>`).join('')}
+        </select>
+      </div>
+    </div>
+    <p class="text-[11px] text-muted leading-snug">Current weight refines your calorie &amp; protein targets (0.65–0.8 g/lb). Experience scales sets/exercise. <strong>Body type (ectomorph/mesomorph/endomorph) is intentionally skipped</strong> — sports science shows it doesn't meaningfully change your optimal sets, reps, or rest.</p>
     <label class="inline-flex items-center gap-2 text-xs text-muted cursor-pointer">
       <input id="pf-sync-nut" type="checkbox" checked class="rounded" />
       <span>Also sync Fuel & Meals targets to this goal (${getGoalSpec().calTarget} kcal / ${getGoalSpec().proTarget}g P)</span>
@@ -2131,10 +2208,16 @@ function bindWorkout() {
     const gk = document.getElementById('pf-goal-key')?.value || 'gain_weight';
     state.fitnessPrefs.goalKey = gk;
     state.fitnessPrefs.goal = (BODY_GOALS[gk] || BODY_GOALS.gain_weight).label;
-    state.fitnessPrefs.exercisesPerDay = Number(document.getElementById('pf-cnt').value) || 6;
+    const wtVal = Number(document.getElementById('pf-weight-lb')?.value);
+    state.fitnessPrefs.currentWeightLb = (wtVal >= 60 && wtVal <= 500) ? wtVal : '';
+    state.fitnessPrefs.experience = document.getElementById('pf-experience')?.value || 'beginner';
+    state.fitnessPrefs.daysPerWeek = Number(document.getElementById('pf-days-wk')?.value) || 3;
+    const pfCnt = document.getElementById('pf-cnt');
+    if (pfCnt) state.fitnessPrefs.exercisesPerDay = Number(pfCnt.value) || 6;
+    const personalized = getPersonalizedTargets(state.fitnessPrefs);
     if (document.getElementById('pf-sync-nut')?.checked) {
-      state.calorieGoal = BODY_GOALS[gk].calTarget;
-      state.proteinGoal = BODY_GOALS[gk].proTarget;
+      state.calorieGoal = personalized.calTarget;
+      state.proteinGoal = personalized.proTarget;
     }
     state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset); state.workoutCheckoffs = {}; state.workoutSub = 'session';
     saveState(); showToast('Workout updated for your equipment.'); render();
