@@ -1,22 +1,6 @@
-# dependencies
 node_modules/
-
-# secrets (never commit)
-.env
-.env.*
-!.env.example
-
-# expo / build output
-.expo/
-dist/
-web-build/
-.vercel/
-
-# native
-ios/
-android/
-
-# misc
 .DS_Store
-*.log
-*.tsbuildinfo
+Thumbs.db
+.vercel/
+.env
+.env.local

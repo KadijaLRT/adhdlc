@@ -1,14 +1,30 @@
 {
-  "installCommand": "npm ci",
-  "buildCommand": "npm run build:web",
-  "outputDirectory": "dist",
   "cleanUrls": true,
+  "trailingSlash": false,
+  "headers": [
+    {
+      "source": "/sw.js",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/manifest.json",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    }
+  ],
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/$1" },
-    { "source": "/task/:id", "destination": "/task/[id].html" },
-    { "source": "/workout/session/:exerciseId", "destination": "/workout/session/[exerciseId].html" },
-    { "source": "/school/course/:courseId", "destination": "/school/course/[courseId].html" },
-    { "source": "/school/assignment/:assignmentId", "destination": "/school/assignment/[assignmentId].html" },
-    { "source": "/nutrition/recipe/:recipeId", "destination": "/nutrition/recipe/[recipeId].html" }
+    {
+      "source": "/((?!js/|icons/|styles\\.css|sw\\.js|manifest\\.json).*)",
+      "destination": "/index.html"
+    }
   ]
 }

@@ -1,0 +1,26 @@
+{
+  "name": "Aviva \u2014 Neurodivergent Life Assistant",
+  "short_name": "Aviva",
+  "description": "Calm executive-function, focus, evidence-based workout, nutrition, and school companion.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fafaf9",
+  "theme_color": "#3b6e8c",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

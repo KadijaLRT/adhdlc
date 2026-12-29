@@ -1,0 +1,2744 @@
+const STORAGE_KEY = 'aviva_adhd_coach_full_v3';
+
+/* Fix mobile nav SSR placeholder before rendering */
+(function fixMobileNav() {
+  const nav = document.querySelector('nav[aria-label="Mobile navigation"]');
+  if (!nav) return;
+  const items = [
+    ['home', 'home', 'Home'],
+    ['focus', 'timer', 'Focus'],
+    ['workout', 'dumbbell', 'Body'],
+    ['meals', 'utensils', 'Fuel'],
+    ['school', 'graduation-cap', 'School'],
+    ['you', 'message-circle-heart', 'Coach']
+  ];
+  nav.innerHTML = items.map(([id, icon, lbl]) => `
+    <button data-nav="${id}" class="mobile-tab flex flex-col items-center justify-center gap-0.5 min-w-[44px] py-1 rounded-xl text-[10px] leading-tight font-medium text-muted">
+      <i data-lucide="${icon}" class="w-5 h-5"></i><span>${lbl}</span>
+    </button>
+  `).join('');
+})();
+
+const BRAIN_TYPES = {
+  hyperfocused_achiever: { label: 'Hyperfocused Achiever', desc: 'Deep momentum when engaged; needs gentle transition cues and rest reminders.' },
+  creative_wanderer: { label: 'Creative Wanderer', desc: 'Big ideas and associative leaps; thrives on visual capture and tiny anchors.' },
+  time_blind_sprinter: { label: 'Time-Blind Sprinter', desc: 'Works best with visible countdowns, short sprints, and realistic buffers.' },
+  sensitive_perfectionist: { label: 'Sensitive Perfectionist', desc: 'High care & standards; benefits from "good enough" drafts and RSD grounding.' }
+};
+
+const COACHING_STYLES = { warm: 'Warm & Gentle', direct: 'Direct & Structured', playful: 'Playful & Light' };
+
+const STUCK_OPTIONS = [
+  { id: 'too_big', label: 'It feels too big', icon: 'layers', color: 'text-calm-600 bg-calm-500/15', action: 'Pick one 2-minute setup step only — open the doc, put on shoes, or write the title. You are allowed to stop after 2 minutes.', cta: 'Start a 5-min "Just Start" timer', ctaAction: () => { closeStuckModal(); startFocusPreset(5, 1, 'Just Start Micro-Sprint'); state.focusSub = 'focus'; navigate('focus'); } },
+  { id: 'boring', label: 'My brain finds it boring', icon: 'zap', color: 'text-warm-600 bg-warm-500/15', action: 'Add novelty: put on brown noise or music, race a 15-minute timer, and pair it with a drink you enjoy.', cta: 'Open Focus + Brown Noise', ctaAction: () => { closeStuckModal(); startFocusPreset(15, 3, 'Novelty Sprint'); toggleNoise('brown', true); state.focusSub = 'focus'; navigate('focus'); } },
+  { id: 'unsure', label: "I don't know where to start", icon: 'compass', color: 'text-plum-600 bg-plum-500/15', action: 'Write one messy sentence explaining what "done" looks like. Imperfect clarity beats perfect paralysis.', cta: 'Ask Aviva to pick 1 tiny step', ctaAction: () => { closeStuckModal(); state.youSub = 'coach'; navigate('you'); sendCoachPrompt("I'm paralyzed — pick 1 tiny step for me."); } },
+  { id: 'tired', label: "I'm low on energy / fried", icon: 'battery-low', color: 'text-sage-600 bg-sage-500/15', action: 'Switch to low-energy mode: sip water, do 60 seconds of shoulder rolls, and hide high-effort tasks for today.', cta: 'Switch to Low-Energy Mode', ctaAction: () => { state.energy = 1; state.filterByEnergy = true; saveState(); closeStuckModal(); state.homeSub = 'tasks'; navigate('home'); showToast('Low-Energy Mode enabled.'); } },
+  { id: 'anxious', label: 'Anxious / RSD sting', icon: 'heart-handshake', color: 'text-terra-600 bg-terra-500/15', action: 'Take one round of 4-4-4-4 box breathing to calm your nervous system before replying or starting.', cta: 'Open Box Breathing & RSD Reset', ctaAction: () => { closeStuckModal(); state.focusSub = 'reset'; navigate('focus'); } }
+];
+
+const EXERCISE_DB = [
+  // Bodyweight
+  { id: 'bw-squat', name: 'Bodyweight Squat', group: 'Legs', equipment: 'bodyweight', sets: 3, reps: '12–15', cue: 'Sit back gently, chest tall.' },
+  { id: 'bw-lunge', name: 'Reverse Lunges', group: 'Legs', equipment: 'bodyweight', sets: 3, reps: '10 / leg', cue: 'Soft knee tap, drive through front heel.' },
+  { id: 'bw-glute', name: 'Glute Bridge', group: 'Legs', equipment: 'bodyweight', sets: 3, reps: '15', cue: 'Pause 1 second at top.' },
+  { id: 'bw-calf', name: 'Single-Leg Calf Raise', group: 'Legs', equipment: 'bodyweight', sets: 3, reps: '12 / leg', cue: 'Slow 2-second lower.' },
+  { id: 'bw-pushup', name: 'Incline / Standard Push-Up', group: 'Push', equipment: 'bodyweight', sets: 3, reps: '8–12', cue: 'Elbows ~45°, brace core.' },
+  { id: 'bw-pike', name: 'Pike Push-Up', group: 'Push', equipment: 'bodyweight', sets: 3, reps: '6–10', cue: 'Head moves slightly forward of hands.' },
+  { id: 'bw-dip', name: 'Chair / Bench Tricep Dip', group: 'Push', equipment: 'bodyweight', sets: 3, reps: '10–12', cue: 'Keep shoulders away from ears.' },
+  { id: 'bw-row', name: 'Towel / Doorway Row', group: 'Pull', equipment: 'bodyweight', sets: 3, reps: '10–12', cue: 'Squeeze shoulder blades together.' },
+  { id: 'bw-superman', name: 'Superman Back Hold', group: 'Pull', equipment: 'bodyweight', sets: 3, reps: '30 sec', cue: 'Lift gently, neck neutral.' },
+  { id: 'bw-yraise', name: 'Prone Y-T-W Raises', group: 'Pull', equipment: 'bodyweight', sets: 3, reps: '8 each', cue: 'Thumbs up, slow control.' },
+  { id: 'bw-plank', name: 'Forearm Plank', group: 'Core', equipment: 'bodyweight', sets: 3, reps: '30–45 sec', cue: 'Exhale steadily, no hip sag.' },
+  { id: 'bw-deadbug', name: 'Dead Bug', group: 'Core', equipment: 'bodyweight', sets: 3, reps: '10 / side', cue: 'Keep lower back gently pressed down.' },
+  { id: 'bw-bird', name: 'Bird Dog', group: 'Core', equipment: 'bodyweight', sets: 3, reps: '10 / side', cue: 'Reach long rather than high.' },
+  // Dumbbells
+  { id: 'db-goblet', name: 'Goblet Squat', group: 'Legs', equipment: 'dumbbells', sets: 3, reps: '10–12', cue: 'Hold bell close to chest.' },
+  { id: 'db-rdl', name: 'Dumbbell Romanian Deadlift', group: 'Legs', equipment: 'dumbbells', sets: 3, reps: '10–12', cue: 'Hinge hips back, soft knees.' },
+  { id: 'db-press', name: 'Dumbbell Floor / Bench Press', group: 'Push', equipment: 'dumbbells', sets: 3, reps: '10', cue: 'Control lowering phase.' },
+  { id: 'db-ohp', name: 'Seated Overhead Press', group: 'Push', equipment: 'dumbbells', sets: 3, reps: '10', cue: 'Ribs stacked, press overhead.' },
+  { id: 'db-row', name: 'One-Arm Dumbbell Row', group: 'Pull', equipment: 'dumbbells', sets: 3, reps: '10 / side', cue: 'Pull elbow toward hip.' },
+  { id: 'db-curl', name: 'Dumbbell Hammer Curl', group: 'Pull', equipment: 'dumbbells', sets: 3, reps: '12', cue: 'No swinging.' },
+  { id: 'db-carry', name: 'Farmer Carry', group: 'Core', equipment: 'dumbbells', sets: 3, reps: '40 sec', cue: 'Tall posture, braced trunk.' },
+  // Bench / Dumbbell extras
+  { id: 'db-incline', name: 'Incline Dumbbell Press', group: 'Push', equipment: 'bench', sets: 3, reps: '8–12', cue: 'Bench at 30°, press smoothly overhead.' },
+  { id: 'db-bulgarian', name: 'Bulgarian Split Squat', group: 'Legs', equipment: 'bench', sets: 3, reps: '8–10 / leg', cue: 'Rear foot elevated, drive through front heel.' },
+  { id: 'db-chestrow', name: 'Chest-Supported DB Row', group: 'Pull', equipment: 'bench', sets: 3, reps: '10–12', cue: 'Squeeze shoulder blades cleanly.' },
+  // Machines / Budget Gym
+  { id: 'mac-legpress', name: 'Leg Press Machine', group: 'Legs', equipment: 'machines', sets: 3, reps: '10–12', cue: 'Full foot contact, smooth depth.' },
+  { id: 'mac-legcurl', name: 'Seated Leg Curl Machine', group: 'Legs', equipment: 'machines', sets: 3, reps: '10–12', cue: 'Control the return phase.' },
+  { id: 'mac-chest', name: 'Chest Press Machine', group: 'Push', equipment: 'machines', sets: 3, reps: '10', cue: 'Even push, exhale out.' },
+  { id: 'mac-shoulder', name: 'Shoulder Press Machine', group: 'Push', equipment: 'machines', sets: 3, reps: '10–12', cue: 'Smooth overhead path, soft lockout.' },
+  { id: 'mac-crunch', name: 'Ab Crunch Machine', group: 'Core', equipment: 'machines', sets: 3, reps: '12–15', cue: 'Curl ribs toward hips slowly.' },
+  // Smith Machine (Planet Fitness / Budget gyms)
+  { id: 'sm-squat', name: 'Smith Machine Squat', group: 'Legs', equipment: 'smith', sets: 3, reps: '8–10', cue: 'Feet slightly forward, control depth.' },
+  { id: 'sm-incline', name: 'Smith Incline Press', group: 'Push', equipment: 'smith', sets: 3, reps: '8–10', cue: 'Lower to upper chest, brace core.' },
+  { id: 'sm-row', name: 'Smith Bent-Over Row', group: 'Pull', equipment: 'smith', sets: 3, reps: '10', cue: 'Neutral spine, pull to lower ribs.' },
+  // Cable Station
+  { id: 'cab-latpull', name: 'Lat Pulldown', group: 'Pull', equipment: 'cables', sets: 3, reps: '10–12', cue: 'Pull bar to upper chest.' },
+  { id: 'cab-row', name: 'Seated Cable Row', group: 'Pull', equipment: 'cables', sets: 3, reps: '10–12', cue: 'Pause at torso, tall chest.' },
+  { id: 'cab-fly', name: 'Cable Chest Fly', group: 'Push', equipment: 'cables', sets: 3, reps: '12–15', cue: 'Soft elbows, gentle squeeze.' },
+  { id: 'cab-pallof', name: 'Cable Pallof Press', group: 'Core', equipment: 'cables', sets: 3, reps: '12 / side', cue: 'Resist torso rotation.' },
+  // Barbell & Rack (Full Commercial Gym)
+  { id: 'bb-squat', name: 'Barbell Back Squat', group: 'Legs', equipment: 'barbell', sets: 4, reps: '6–10', cue: 'Brace trunk, drive through mid-foot.' },
+  { id: 'bb-rdl', name: 'Barbell Romanian Deadlift', group: 'Legs', equipment: 'barbell', sets: 4, reps: '8–10', cue: 'Keep bar close to thighs, flat back.' },
+  { id: 'bb-bench', name: 'Barbell Bench Press', group: 'Push', equipment: 'barbell', sets: 4, reps: '6–10', cue: 'Shoulder blades pinched, controlled touch.' },
+  { id: 'bb-ohp', name: 'Barbell Overhead Press', group: 'Push', equipment: 'barbell', sets: 3, reps: '6–10', cue: 'Squeeze glutes, press straight up.' },
+  { id: 'bb-row', name: 'Barbell Bent-Over Row', group: 'Pull', equipment: 'barbell', sets: 4, reps: '8–10', cue: 'Hinge hips back, drive elbows up.' }
+];
+
+const SIX_TWELVE_TWENTYFIVE = [
+  { label: 'Lower Body', exercises: [
+    { phase: '6 reps (Heavy/Slow)', bodyweight: 'Slow Tempo Split Squat', dumbbells: 'Goblet Squat (heavy)', gym: 'Leg Press / Barbell Squat' },
+    { phase: '12 reps (Control)', bodyweight: 'Reverse Lunges', dumbbells: 'Dumbbell RDL', gym: 'Romanian Deadlift' },
+    { phase: '25 reps (Burnout)', bodyweight: 'Glute Bridges', dumbbells: 'Bodyweight / Light Squats', gym: 'Leg Extension / Bridges' }
+  ]},
+  { label: 'Upper Push', exercises: [
+    { phase: '6 reps (Heavy/Slow)', bodyweight: 'Tempo Decline Push-Up', dumbbells: 'Dumbbell Floor Press', gym: 'Chest Press Machine' },
+    { phase: '12 reps (Control)', bodyweight: 'Pike Push-Up', dumbbells: 'Overhead Press', gym: 'Seated DB Shoulder Press' },
+    { phase: '25 reps (Burnout)', bodyweight: 'Incline Wall/Bench Push-Up', dumbbells: 'Light Lateral Raises', gym: 'Cable Chest Fly (light)' }
+  ]},
+  { label: 'Upper Pull', exercises: [
+    { phase: '6 reps (Heavy/Slow)', bodyweight: 'Paused Towel Row', dumbbells: 'Heavy 1-Arm DB Row', gym: 'Weighted Lat Pulldown' },
+    { phase: '12 reps (Control)', bodyweight: 'Prone Y-T-W Raises', dumbbells: 'DB Hammer Curl', gym: 'Seated Cable Row' },
+    { phase: '25 reps (Burnout)', bodyweight: 'Band / Air Pull-Aparts', dumbbells: 'Rear Delt Fly (light)', gym: 'Face Pulls (light)' }
+  ]}
+];
+
+const REHAB_ITEMS = [
+  { area: 'Achilles Pain', safe: 'Seated calf raises, glute bridges, swimming, upper body', avoid: 'Box jumps, sprinting, deep uphill lunges' },
+  { area: 'Bulging / Herniated Disc', safe: 'Bird dog, dead bug, walking, neutral-spine hip hinge', avoid: 'Heavy rounded-back lifts, sit-ups, loaded twists' },
+  { area: 'Balance / Fall Risk', safe: 'Wall-supported squats, seated band rows, chair stands', avoid: 'Unstable BOSU drills, single-leg hops' },
+  { area: 'Knee Sensitivity', safe: 'Glute bridge, wall sits (shallow angle), RDL', avoid: 'Deep plyometric squats, abrupt pivots' },
+  { area: 'Shoulder Impingement', safe: 'Neutral-grip presses, face pulls, scapular slides', avoid: 'Upright rows, behind-the-neck presses' }
+];
+
+const QUICK_FOODS = [
+  { id: 'f1', name: 'Greek yogurt + berries', cal: 210, protein: 18, cat: 'Snack' },
+  { id: 'f2', name: '2 scrambled eggs on toast', cal: 290, protein: 16, cat: 'Breakfast' },
+  { id: 'f3', name: 'Breakfast sausage links (2)', cal: 230, protein: 13, cat: 'Breakfast' },
+  { id: 'f4', name: 'Almonds (1 oz / 23 nuts)', cal: 165, protein: 6, cat: 'Snack' },
+  { id: 'f5', name: 'Pecans (1 oz)', cal: 196, protein: 3, cat: 'Snack' },
+  { id: 'f6', name: 'Chicken rice bowl', cal: 460, protein: 38, cat: 'Lunch' },
+  { id: 'f7', name: 'Turkey & cheese wrap', cal: 340, protein: 24, cat: 'Lunch' },
+  { id: 'f8', name: 'Oatmeal + peanut butter', cal: 320, protein: 11, cat: 'Breakfast' },
+  { id: 'f9', name: 'Salmon, sweet potato & greens', cal: 490, protein: 36, cat: 'Dinner' },
+  { id: 'f10', name: 'Cottage cheese + pineapple', cal: 190, protein: 15, cat: 'Snack' },
+  { id: 'f11', name: 'Apple + almond butter', cal: 220, protein: 5, cat: 'Snack' },
+  { id: 'f12', name: 'Protein shake (1 scoop)', cal: 140, protein: 25, cat: 'Snack' }
+];
+
+const RECIPES = [
+  { id: 'rc1', title: '5-Min Protein Snack Box', tag: 'No-Cook', cal: 360, protein: 22, ingredients: ['Greek yogurt', 'Almonds', 'Cheddar cubes', 'Berries'], steps: 'Assemble in a bowl or container. Zero stove, zero decision fatigue.' },
+  { id: 'rc2', title: 'Savory Breakfast Skillet', tag: '10-Min Pan', cal: 480, protein: 29, ingredients: ['Breakfast sausage links', '2 Eggs', 'Baby spinach', 'Sourdough toast'], steps: 'Brown sausage, crack in eggs, wilt spinach on top, serve with toast.' },
+  { id: 'rc3', title: 'Honey Pecan Yogurt Bowl', tag: 'Sweet Crunch', cal: 390, protein: 19, ingredients: ['Greek yogurt', 'Pecans', 'Sliced banana', 'Cinnamon'], steps: 'Layer yogurt, top with pecans, banana, and a dash of cinnamon.' },
+  { id: 'rc4', title: 'One-Bowl Chicken & Rice', tag: 'Easy Dinner', cal: 470, protein: 38, ingredients: ['Rotisserie chicken', 'Jasmine rice', 'Frozen broccoli', 'Soy-garlic drizzle'], steps: 'Warm rice & broccoli together, top with shredded chicken and sauce.' }
+];
+
+const LEARN_MODULES = [
+  { id: 'lm1', title: 'ADHD & Money', tag: 'Executive Function', summary: 'Automate bill floors, add a 48-hour impulse cart pause, and separate fun-money from bills so visibility beats willpower.', microAction: 'Check one recurring subscription or set a 48h cart pause rule', mins: 5 },
+  { id: 'lm2', title: 'ADHD & Relationships', tag: 'Communication', summary: 'Use short scripts when overwhelmed ("I care about you — I need 20 min to reset") and name time-blindness openly.', microAction: 'Send one quick warm check-in text to someone I care about', mins: 5 },
+  { id: 'lm3', title: 'ADHD & Trauma', tag: 'Nervous System', summary: 'Chronic criticism can mimic RSD and freeze responses. Safety cues (warm drink, paced breathing) unlock action.', microAction: 'Do 60s of box breathing + drink a glass of water', mins: 5 },
+  { id: 'lm4', title: 'Time Blindness 101', tag: 'Planning', summary: 'Use visible ring timers, work backward from deadlines, and add a 15-min transition buffer between blocks.', microAction: 'Add a 15-min buffer before my next commitment today', mins: 5 },
+  { id: 'lm5', title: 'Task Paralysis', tag: 'Activation', summary: 'Tasks stall when too vague or loaded. Lower the activation bar to a laughable 2-minute setup step.', microAction: 'Open my hardest task doc and write the title only', mins: 5 }
+];
+
+const ACHIEVEMENTS_DEF = [
+  { id: 'first_task', title: 'First Domino', desc: 'Complete your first task', icon: 'check-circle-2', check: s => s.tasks.some(t => t.done) },
+  { id: 'xp_100', title: 'Momentum Builder', desc: 'Reach 100+ XP', icon: 'sparkles', check: s => s.momentumXP >= 100 },
+  { id: 'xp_250', title: 'Steady Engine', desc: 'Reach 250+ XP', icon: 'flame', check: s => s.momentumXP >= 250 },
+  { id: 'hydrated', title: 'Hydration Win', desc: 'Reach 6+ cups of water', icon: 'droplets', check: s => s.hydration >= 6 },
+  { id: 'focus_2', title: 'Sprint Pair', desc: 'Log 2+ focus sessions', icon: 'timer', check: s => s.focusHistory.length >= 2 },
+  { id: 'workout_1', title: 'Body First', desc: 'Finish a workout session', icon: 'dumbbell', check: s => s.workoutLogCount >= 1 },
+  { id: 'reflect_1', title: 'Self-Kindness', desc: 'Save a reflection or RSD reset', icon: 'heart', check: s => s.reflections.length >= 1 },
+  { id: 'school_prog', title: 'Ahead of the Cram', desc: 'Update assignment progress to 50%+', icon: 'graduation-cap', check: s => s.assignments.some(a => a.progress >= 50) }
+];
+
+const DEFAULT_STATE = {
+  user: {
+    name: 'Friend',
+    brainType: 'time_blind_sprinter',
+    coachingStyle: 'warm',
+    theme: 'calm', // 'calm' | 'emerald' | 'amber'
+    darkMode: false,
+    reducedMotion: false,
+    medCheck: 'Not logged today',
+    sleepGoalHrs: 7.5,
+    notificationsEnabled: false,
+    fontSize: 'normal' // 'normal' | 'large'
+  },
+  energy: 3,
+  supportMode: 'standard', // 'survival' | 'gentle' | 'standard' | 'hyperfocus'
+  bodyCheck: { water: false, fed: false, meds: false, moved: false, rested: false },
+  leavePlanner: { arriveAt: '14:00', commuteMins: 25, prepMins: 20, bufferMins: 15 },
+  sensoryChecks: { noise: false, light: false, temp: false, hunger: false, move: false },
+  mood: 'calm', // 'calm' | 'scattered' | 'wired' | 'overloaded' | 'flat'
+  hardStop: { title: 'Next commitment', time: '16:00' },
+  anchorHabit: { text: 'Eat a quick bite before caffeine', done: false },
+  homeCustomizeOpen: false,
+  homeCards: {
+    timeAnchor: true,
+    hardStop: true,
+    mood: true,
+    bodyBasics: true,
+    launchers: true,
+    anchor: true,
+    wrap: true,
+    hydration: true,
+    glance: true
+  },
+  momentumXP: 120,
+  activeDays: 3,
+  hydration: 3,
+  hydrationGoal: 8,
+  calorieGoal: 2450,
+  proteinGoal: 135,
+  dietaryNotes: 'No strict bans — sausage, almonds & pecans welcome.',
+  activeTab: 'home',
+  homeSub: 'overview',   // 'overview' | 'tasks' | 'routines' | 'schedule' | 'dump'
+  todaySub: 'tasks',     // legacy alias kept safe
+  mealsSub: 'diary',     // 'diary' | 'recipes' | 'groceries' | 'prefs'
+  workoutSub: 'session', // 'session' | '61225' | 'stretch' | 'rehab' | 'body' | 'prefs'
+  focusSub: 'focus',     // 'focus' | 'reset' | 'workbook' | 'learn' | 'cycle'
+  youSub: 'coach',       // 'coach' | 'calibration' | 'badges' | 'settings'
+  filterByEnergy: false,
+  fitnessPrefs: {
+    gymKey: 'home_bodyweight',
+    equipment: 'bodyweight',
+    customEquipment: ['bodyweight'],
+    goalKey: 'gain_weight',
+    goal: 'Gain Weight & Build Mass',
+    groups: ['Legs', 'Push', 'Pull', 'Core'],
+    exercisesPerDay: 6
+  },
+  tasks: [
+    { id: 't1', title: 'Draft outline for weekly project', energy: 2, minutes: 20, priority: 'urgent', done: false, steps: [{ id: 's1', text: 'Open doc & write title only', done: true }, { id: 's2', text: 'Jot 3 messy bullets', done: false }] },
+    { id: 't2', title: 'Reply to one important message', energy: 1, minutes: 5, priority: 'urgent', done: false, steps: [] },
+    { id: 't3', title: '20-min movement or walk', energy: 2, minutes: 20, priority: 'medium', done: false, steps: [] },
+    { id: 't4', title: 'Clear 5 items off desk', energy: 1, minutes: 5, priority: 'low', done: false, steps: [] }
+  ],
+  routines: [
+    { id: 'r-morning', name: 'Gentle Morning Launch', minutes: 15, steps: ['Drink one glass of water', 'Get 2 min daylight', 'Pick ONLY top 1–2 priorities', 'Quick shoulder rolls'] },
+    { id: 'r-reset', name: '1-Hour Home Reset', minutes: 20, steps: ['Upbeat playlist + timer', 'Trash sweep', 'Dishes to sink', 'Stray clothes to hamper', 'Clear one flat surface'] },
+    { id: 'r-evening', name: 'Evening Wind-Down', minutes: 15, steps: ['Brain dump tomorrow’s worries', 'Prep water & outfit', 'Plug phone away from bed', '3 slow breaths'] }
+  ],
+  activeRoutine: null,
+  countdowns: [
+    { id: 'cd1', title: 'Next Assignment Due', daysLeft: 1 },
+    { id: 'cd2', title: 'Weekly Reset Day', daysLeft: 4 }
+  ],
+  courses: [
+    { id: 'c1', name: 'Research Methods', code: 'PSY-510', color: '#3b6e8c' },
+    { id: 'c2', name: 'Organizational Behavior', code: 'PSY-540', color: '#4d8b7a' }
+  ],
+  assignments: [
+    { id: 'a1', courseId: 'c1', title: 'Literature Review Summary', dueDays: 4, estHours: 4, progress: 25 },
+    { id: 'a2', courseId: 'c2', title: 'Case Study Reflection', dueDays: 2, estHours: 2, progress: 40 },
+    { id: 'a3', courseId: 'c1', title: 'Weekly Discussion Post', dueDays: 1, estHours: 1, progress: 0 }
+  ],
+  focusHistory: [
+    { id: 'fh1', label: 'Morning planning sprint', minutes: 15, date: new Date().toISOString() }
+  ],
+  timer: { workMins: 25, breakMins: 5, mode: 'work', secondsLeft: 25 * 60, running: false, label: 'Focus Sprint', noise: 'off', volume: 0.16, autoBreak: false, boundTaskId: '', intention: '' },
+  parkingLot: '',
+  zenMode: false,
+  breathPattern: 'box', // 'box' | '478' | 'sigh'
+  wbFilter: 'all', // 'all' | 'RSD Reset' | 'Workbook'
+  wbPromptIdx: 0,
+  cycleLog: [],
+  currentWorkout: [],
+  workoutCheckoffs: {},
+  workoutLogCount: 0,
+  workoutCheckinMood: 'Ready',
+  workoutPreset: 'full_body', // 'full_body' | 'upper' | 'lower_core' | 'quick_10' | 'core_posture'
+  workoutHistory: [],
+  exerciseNotes: {}, // exerciseId -> '25lb x 10'
+  warmupCheckoffs: {}, // warmupId -> boolean
+  rehabExcludes: { achilles: false, knee: false, back: false, shoulder: false },
+  restTimer: { secondsLeft: 0, running: false, total: 60 },
+  stretchIdx: 0,
+  stretchSecLeft: 0,
+  stretchRunning: false,
+  sixTwelveChecks: {}, // 'blockIdx-exIdx-round' -> boolean
+  bodyMetric: 'weight', // 'weight' | 'waist'
+  showMvmModal: false,
+  bodyProgress: [
+    { date: 'Wk 1', weight: 162, waist: 31.5 },
+    { date: 'Wk 2', weight: 161.2, waist: 31.2 },
+    { date: 'Wk 3', weight: 160.8, waist: 31.0 }
+  ],
+  meals: [
+    { id: 'm1', name: '2 scrambled eggs on toast', cal: 290, protein: 16, cat: 'Breakfast', time: '08:30' },
+    { id: 'm2', name: 'Almonds (1 oz / 23 nuts)', cal: 165, protein: 6, cat: 'Snack', time: '11:15' }
+  ],
+  groceries: [
+    { id: 'g1', name: 'Greek yogurt', aisle: 'Dairy', done: false },
+    { id: 'g2', name: 'Breakfast sausage links', aisle: 'Protein', done: false },
+    { id: 'g3', name: 'Almonds & pecans', aisle: 'Pantry', done: false },
+    { id: 'g4', name: 'Frozen broccoli', aisle: 'Frozen', done: true }
+  ],
+  rsdState: { feeling: '', thought: '', reframe: '' },
+  cyclePhase: 'follicular',
+  cycleNotes: '',
+  reflections: [
+    { id: 'ref1', date: new Date().toLocaleDateString(), type: 'Check-In', text: 'Starting with one tiny win lowers overwhelm way faster than forcing a huge plan.' }
+  ],
+  coachMessages: [
+    { role: 'assistant', text: "Hey! I'm Aviva. Zero guilt, zero clutter — we work with how your brain actually ticks today. Check your energy level or tap a prompt below and I'll help you pick the smallest doable win." }
+  ]
+};
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return structuredClone(DEFAULT_STATE);
+    const p = JSON.parse(raw);
+    const merged = {
+      ...structuredClone(DEFAULT_STATE),
+      ...p,
+      user: { ...DEFAULT_STATE.user, ...(p.user || {}) },
+      fitnessPrefs: { ...DEFAULT_STATE.fitnessPrefs, ...(p.fitnessPrefs || {}) },
+      timer: { ...DEFAULT_STATE.timer, ...(p.timer || {}), running: false },
+      zenMode: false,
+      bodyCheck: { ...DEFAULT_STATE.bodyCheck, ...(p.bodyCheck || {}) },
+      leavePlanner: { ...DEFAULT_STATE.leavePlanner, ...(p.leavePlanner || {}) },
+      sensoryChecks: { ...DEFAULT_STATE.sensoryChecks, ...(p.sensoryChecks || {}) },
+      hardStop: { ...DEFAULT_STATE.hardStop, ...(p.hardStop || {}) },
+      anchorHabit: { ...DEFAULT_STATE.anchorHabit, ...(p.anchorHabit || {}) },
+      homeCards: { ...DEFAULT_STATE.homeCards, ...(p.homeCards || {}) },
+      rehabExcludes: { ...DEFAULT_STATE.rehabExcludes, ...(p.rehabExcludes || {}) },
+      exerciseNotes: { ...(p.exerciseNotes || {}) },
+      warmupCheckoffs: { ...(p.warmupCheckoffs || {}) },
+      sixTwelveChecks: { ...(p.sixTwelveChecks || {}) },
+      restTimer: { secondsLeft: 0, running: false, total: 60 },
+      stretchRunning: false
+    };
+    if (merged.activeTab === 'today') { merged.activeTab = 'home'; if (!merged.homeSub) merged.homeSub = merged.todaySub || 'tasks'; }
+    if (merged.activeTab === 'wellness') merged.activeTab = 'focus';
+    if (merged.activeTab === 'progress') merged.activeTab = 'you';
+    if (merged.todaySub === 'school') { merged.todaySub = 'tasks'; }
+    if (merged.workoutSub === 'library') { merged.workoutSub = 'session'; }
+    if (merged.focusSub === 'strains') { merged.focusSub = 'focus'; }
+    return merged;
+  } catch (e) {
+    return structuredClone(DEFAULT_STATE);
+  }
+}
+
+let state = loadState();
+let timerInterval = null;
+let charts = {};
+let audioCtx = null, noiseNode = null, noiseGain = null;
+let confirmCallback = null;
+
+// Initial workout populated after constants load (at boot)
+
+function saveState() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, timer: { ...state.timer, running: false } })); } catch (e) {}
+  updateGlobalCounters();
+}
+
+function addXP(amount, reason) {
+  state.momentumXP += amount;
+  saveState();
+  if (reason) showToast(`+${amount} XP — ${reason}`);
+}
+
+function applyThemeAndMotion() {
+  const html = document.documentElement;
+  html.setAttribute('data-theme', state.user.theme || 'calm');
+  html.classList.toggle('dark', !!state.user.darkMode);
+  html.classList.toggle('reduced-motion', !!state.user.reducedMotion);
+  html.style.fontSize = state.user.fontSize === 'large' ? '17px' : '16px';
+  const mh = document.getElementById('mobile-header');
+  if (mh) mh.style.background = state.user.darkMode ? 'rgba(23,32,46,0.92)' : 'rgba(255,255,255,0.92)';
+}
+
+// Evidence-based parameters aligned with ACSM (2026), NSCA & ISSN guidelines
+const BODY_GOALS = {
+  gain_weight: {
+    label: 'Gain Weight & Build Mass', sets: 4, reps: '8–10', restSecs: 90,
+    rir: '1–3 RIR', load: '67–80% 1RM', weeklySets: '10+ sets/muscle/wk',
+    progression: 'Double progression: once you hit 10 clean reps across all sets, add 2.5–5 lb next session.',
+    calTarget: 2450, proTarget: 135,
+    tip: 'Target a modest +300–500 kcal surplus (~0.5–1 lb/wk) with 1.6–2.0 g/kg protein and compound lifts first.'
+  },
+  build_muscle: {
+    label: 'Build Muscle / Hypertrophy', sets: 3, reps: '8–12', restSecs: 90,
+    rir: '1–3 RIR', load: '67–85% 1RM', weeklySets: '10–16 sets/muscle/wk',
+    progression: 'Add 1–2 reps per set over time; increase load slightly when hitting 12 clean reps.',
+    calTarget: 2150, proTarget: 125,
+    tip: 'Hit major muscle groups ≥2×/wk with controlled lowering (eccentric) and 1–3 reps left in the tank.'
+  },
+  strength: {
+    label: 'Get Stronger', sets: 4, reps: '4–6', restSecs: 180,
+    rir: '1–2 RIR', load: '80–90% 1RM', weeklySets: '6–12 heavy sets/lift/wk',
+    progression: 'Keep form crisp with full rest (2–5 min on big lifts). Add 5 lb when all sets hit 6 clean reps.',
+    calTarget: 2200, proTarget: 125,
+    tip: 'Prioritize multi-joint compounds early while your nervous system is fresh; full recovery between sets.'
+  },
+  lose_fat: {
+    label: 'Lean Out & Preserve Muscle', sets: 3, reps: '8–12', restSecs: 90,
+    rir: '2–3 RIR', load: '65–80% 1RM', weeklySets: '8–12 sets/muscle/wk',
+    progression: 'Maintain strength and reps during a modest calorie deficit so weight lost comes from fat, not muscle.',
+    calTarget: 1750, proTarget: 120,
+    tip: 'Keep moderate-to-heavy lifting to protect lean mass; pair with daily walking and steady protein.'
+  },
+  endurance: {
+    label: 'Energy & Muscular Endurance', sets: 3, reps: '15–20', restSecs: 45,
+    rir: '2–4 RIR', load: '<67% 1RM', weeklySets: '6–10 sets/muscle/wk',
+    progression: 'Reduce rest slightly or add 2–3 reps per set before raising resistance.',
+    calTarget: 2050, proTarget: 110,
+    tip: 'Light-to-moderate loads with short rests build fatigue resistance and aerobic stamina.'
+  },
+  mobility: {
+    label: 'Mobility & Joint Health', sets: 2, reps: '8–10 slow', restSecs: 45,
+    rir: '3–4 RIR', load: 'Light / BW', weeklySets: '2–4×/wk gentle',
+    progression: 'Expand pain-free range of motion and slow end-range control before adding load.',
+    calTarget: 2000, proTarget: 100,
+    tip: 'Focus on posture, joint control, and pain-free range of motion—never force through sharp pain.'
+  }
+};
+
+const WARMUP_BY_GROUP = {
+  General: { id: 'wu-gen', phase: 'Raise', name: 'Light March / Brisk Walk + Arm Swings', time: '2–3 min', fig: 'lunge', group: 'All', desc: 'Elevate heart rate and core temperature gradually before dynamic joint prep (ACSM/NSCA).' },
+  Legs: { id: 'wu-legs', phase: 'Mobilize', name: 'Hip Hinges + Leg Swings + Air Squats', time: '8–10 / side', fig: 'squat', group: 'Legs', desc: 'Dynamic hip, knee, and ankle prep matching squat/hinge patterns—skip long static holds before lifting.' },
+  Push: { id: 'wu-push', phase: 'Activate', name: 'Arm Circles + Scapular Wall Push-Ups', time: '10 slow reps', fig: 'pushup', group: 'Push', desc: 'Lubricate shoulder joints and wake up serratus/chest stabilizers prior to pressing.' },
+  Pull: { id: 'wu-pull', phase: 'Activate', name: 'Shoulder Rolls + Band/Air Pull-Aparts', time: '12 reps', fig: 'pull', group: 'Pull', desc: 'Activate mid-back and rear delts so your shoulder blades move smoothly during rows & pulldowns.' },
+  Core: { id: 'wu-core', phase: 'Stabilize', name: 'Gentle Cat-Cow + Dead Bug Brace', time: '45 sec', fig: 'bridge', group: 'Core', desc: 'Warm the thoracic/lumbar spine and practice bracing before loading your trunk.' }
+};
+
+function getGoalSpec() {
+  const k = state.fitnessPrefs?.goalKey || 'gain_weight';
+  return BODY_GOALS[k] || BODY_GOALS.gain_weight;
+}
+
+// NSCA RAMP sequence: Raise -> Activate/Mobilize (matched to session groups) -> Potentiate (ramp-up set)
+function getWarmupsForWorkout(exercises) {
+  const groups = [...new Set((exercises || []).map(ex => ex.group))];
+  const list = [WARMUP_BY_GROUP.General];
+  groups.forEach(g => {
+    if (WARMUP_BY_GROUP[g]) list.push(WARMUP_BY_GROUP[g]);
+  });
+  const goalKey = state.fitnessPrefs?.goalKey || 'gain_weight';
+  const firstWeighted = (exercises || []).find(ex => ex.equipment && ex.equipment !== 'bodyweight');
+  if (firstWeighted && ['gain_weight', 'build_muscle', 'strength'].includes(goalKey)) {
+    list.push({
+      id: 'wu-ramp',
+      phase: 'Potentiate',
+      name: `Ramp-Up Sets: ${firstWeighted.name}`,
+      time: '1–2 × 6–8 reps',
+      fig: getMoveFigKey(firstWeighted),
+      group: firstWeighted.group,
+      desc: 'Do 1–2 easy sets at ~40–60% of your working weight to rehearse form and prime your nervous system.'
+    });
+  }
+  return list;
+}
+
+const ALL_EQUIPMENT = [
+  { id: 'bodyweight', label: 'Bodyweight' },
+  { id: 'dumbbells', label: 'Dumbbells' },
+  { id: 'bench', label: 'Bench' },
+  { id: 'cables', label: 'Cable Station' },
+  { id: 'machines', label: 'Machines' },
+  { id: 'smith', label: 'Smith Machine' },
+  { id: 'barbell', label: 'Barbell & Rack' }
+];
+
+const GYM_PROFILES = {
+  home_bodyweight: { label: 'Home (Bodyweight Only)', eq: ['bodyweight'], mode: 'bodyweight', note: 'Zero gear needed.' },
+  home_db: { label: 'Home (Dumbbells + Bench)', eq: ['bodyweight', 'dumbbells', 'bench'], mode: 'dumbbells', note: 'Great for home progressive overload.' },
+  budget_gym: { label: 'Budget / Planet Fitness Style', eq: ['bodyweight', 'dumbbells', 'bench', 'cables', 'machines', 'smith'], mode: 'gym', note: 'Smith, cables & machines — no free barbell rack.' },
+  hotel_travel: { label: 'Hotel / Travel Gym', eq: ['bodyweight', 'dumbbells', 'cables'], mode: 'dumbbells', note: 'Compact gear for away days.' },
+  full_gym: { label: 'Full Commercial Gym', eq: ['bodyweight', 'dumbbells', 'bench', 'cables', 'machines', 'smith', 'barbell'], mode: 'gym', note: 'Unlocks barbell compounds & all machines.' },
+  custom: { label: 'Custom Equipment Checklist', eq: null, mode: 'gym', note: 'Check the exact pieces your gym has.' }
+};
+
+function getActiveEquipmentList(prefs) {
+  const gk = prefs?.gymKey || 'home_bodyweight';
+  if (gk === 'custom') {
+    const list = Array.isArray(prefs.customEquipment) && prefs.customEquipment.length ? prefs.customEquipment : ['bodyweight'];
+    return list;
+  }
+  const prof = GYM_PROFILES[gk] || GYM_PROFILES.home_bodyweight;
+  return prof.eq || ['bodyweight'];
+}
+
+const WORKOUT_PRESETS = {
+  full_body: { label: 'Full Body Round-Robin', groups: ['Legs', 'Push', 'Pull', 'Core'], count: null },
+  upper: { label: 'Upper Body Focus', groups: ['Push', 'Pull', 'Core'], count: 6 },
+  lower_core: { label: 'Lower & Core', groups: ['Legs', 'Core'], count: 5 },
+  quick_10: { label: 'Quick 10-Min Boost', groups: ['Legs', 'Push', 'Pull', 'Core'], count: 4 },
+  core_posture: { label: 'Core & Posture', groups: ['Pull', 'Core'], count: 4 }
+};
+
+const WARMUP_MOVES = [
+  { id: 'wu-march', name: 'March in Place + Arm Swings', time: '60 sec', fig: 'lunge', desc: 'Lift knees gently and swing arms to wake up blood flow and joints.' },
+  { id: 'wu-shoulders', name: 'Shoulder Circles & Chest Open', time: '45 sec', fig: 'pull', desc: 'Slow big circles backward, opening your chest without shrugging.' },
+  { id: 'wu-hip', name: 'Hip Hinges / Good Mornings', time: '10 reps', fig: 'squat', desc: 'Soft knees, push hips straight back with a flat spine to warm hamstrings.' },
+  { id: 'wu-reach', name: 'Overhead Side Reaches', time: '45 sec', fig: 'carry', desc: 'Alternate gentle overhead reaches to lengthen ribs and wake up posture.' }
+];
+
+const STRETCH_MOVES = [
+  { id: 'st-neck', name: 'Neck & Shoulder Rolls', secs: 60, fig: 'pull', desc: 'Drop ears gently side to side, then slow backward shoulder rolls.' },
+  { id: 'st-hip', name: 'Standing Hip Flexor Stretch', secs: 45, fig: 'lunge', desc: 'Step one foot back, softly tuck pelvis, breathe into the front of your hip.' },
+  { id: 'st-chest', name: 'Doorway Chest Opener', secs: 45, fig: 'pushup', desc: 'Rest forearms on frame, lean forward gently to release desk posture.' },
+  { id: 'st-child', name: "Child's Pose Breathing", secs: 90, fig: 'bridge', desc: 'Sit hips toward heels, walk hands forward, exhale slowly.' }
+];
+
+function isExerciseSafe(ex) {
+  const rx = state.rehabExcludes || {};
+  const n = (ex.name || '').toLowerCase();
+  if (rx.achilles && (n.includes('calf') || n.includes('lunge'))) return false;
+  if (rx.knee && (n.includes('squat') || n.includes('lunge') || n.includes('leg press'))) return false;
+  if (rx.back && (n.includes('deadlift') || n.includes('superman') || n.includes('rdl'))) return false;
+  if (rx.shoulder && (n.includes('overhead') || n.includes('pike') || n.includes('dip'))) return false;
+  return true;
+}
+
+function getAllowedPool(prefs) {
+  const allowed = getActiveEquipmentList(prefs);
+  return EXERCISE_DB.filter(ex => allowed.includes(ex.equipment) && isExerciseSafe(ex));
+}
+
+function getEffectiveSets(ex) {
+  const base = ex.sets || getGoalSpec().sets || 3;
+  return state.workoutCheckinMood === 'Low Battery' ? Math.max(1, Math.min(2, base)) : base;
+}
+
+/* Simple, crisp inline SVG movement visuals (dark-mode friendly, zero external files) */
+function getMoveFigKey(ex) {
+  const n = (ex.name || '').toLowerCase();
+  if (ex.fig) return ex.fig;
+  if (n.includes('squat') || n.includes('leg press') || n.includes('deadlift') || n.includes('rdl')) return 'squat';
+  if (n.includes('lunge') || n.includes('calf')) return 'lunge';
+  if (n.includes('bridge')) return 'bridge';
+  if (n.includes('push') || n.includes('press') || n.includes('dip')) return 'pushup';
+  if (n.includes('plank')) return 'plank';
+  if (n.includes('bug') || n.includes('bird') || n.includes('superman')) return 'bridge';
+  if (n.includes('row') || n.includes('pull') || n.includes('y-t-w') || n.includes('curl')) return 'pull';
+  return 'carry';
+}
+
+function renderMoveSVG(key) {
+  const c = 'stroke-calm-600 dark:stroke-sky-300';
+  const fill = 'fill-calm-600 dark:fill-sky-300';
+  const shapes = {
+    squat: `<circle cx="32" cy="14" r="5" class="${fill}"/><path d="M32 19 L28 34 L18 42 L22 55 M28 34 L40 42 L38 55 M28 24 L42 28" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" class="${c}"/>`,
+    lunge: `<circle cx="30" cy="13" r="5" class="${fill}"/><path d="M30 18 L30 33 L42 40 L44 55 M30 33 L20 46 L12 52 M30 23 L40 28 M30 23 L22 29" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" class="${c}"/>`,
+    bridge: `<circle cx="14" cy="44" r="4.5" class="${fill}"/><path d="M18 46 L36 33 L49 48 L49 55 M26 42 L22 52" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" class="${c}"/><line x1="8" y1="55" x2="56" y2="55" stroke-width="2" class="stroke-slate-300 dark:stroke-slate-600"/>`,
+    pushup: `<circle cx="15" cy="30" r="4.5" class="${fill}"/><path d="M18 33 L49 48 M22 36 L20 52 M49 48 L52 53" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" class="${c}"/><line x1="8" y1="54" x2="56" y2="54" stroke-width="2" class="stroke-slate-300 dark:stroke-slate-600"/>`,
+    plank: `<circle cx="14" cy="34" r="4.5" class="${fill}"/><path d="M18 37 L50 44 M21 38 L21 52 L14 52 M50 44 L51 52" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" class="${c}"/><line x1="8" y1="54" x2="56" y2="54" stroke-width="2" class="stroke-slate-300 dark:stroke-slate-600"/>`,
+    pull: `<circle cx="32" cy="14" r="5" class="${fill}"/><path d="M32 19 L32 37 L24 54 M32 37 L40 54 M32 23 L19 16 M32 23 L45 16" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" class="${c}"/>`,
+    carry: `<circle cx="32" cy="13" r="5" class="${fill}"/><path d="M32 18 L32 37 L26 55 M32 37 L38 55 M32 23 L22 34 M32 23 L42 34" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" class="${c}"/><rect x="19" y="33" width="6" height="5" rx="1.5" class="${fill}"/><rect x="39" y="33" width="6" height="5" rx="1.5" class="${fill}"/>`
+  };
+  return `<div class="w-14 h-14 rounded-xl surface-muted flex items-center justify-center shrink-0"><svg viewBox="0 0 64 64" class="w-11 h-11" aria-hidden="true">${shapes[key] || shapes.carry}</svg></div>`;
+}
+
+/* Round-Robin Workout Generator (strictly honors equipment, preset, rehab exclusions & groups) */
+function generateWorkoutRoundRobin(prefs, presetKey) {
+  const pKey = presetKey || state.workoutPreset || 'full_body';
+  const preset = WORKOUT_PRESETS[pKey] || WORKOUT_PRESETS.full_body;
+  const eq = prefs.equipment || 'bodyweight';
+  const groups = preset.groups || prefs.groups || ['Legs', 'Push', 'Pull', 'Core'];
+  const target = preset.count || Number(prefs.exercisesPerDay) || 6;
+  const pool = getAllowedPool(prefs);
+  const fallbackPool = pool.length ? pool : EXERCISE_DB.filter(ex => eq === 'bodyweight' ? ex.equipment === 'bodyweight' : true);
+
+  const buckets = {};
+  groups.forEach(g => {
+    const list = fallbackPool.filter(ex => ex.group === g);
+    const isCompound = (ex) => /squat|press|row|deadlift|lunge|bridge|pull/i.test(ex.name);
+    const gk = prefs.gymKey || 'home_bodyweight';
+    const rankMap = {
+      full_gym: { barbell: 7, smith: 6, machines: 5, cables: 4, bench: 3, dumbbells: 2, bodyweight: 1 },
+      budget_gym: { smith: 6, machines: 5, cables: 4, bench: 3, dumbbells: 2, bodyweight: 1, barbell: 0 },
+      home_db: { bench: 4, dumbbells: 3, bodyweight: 1 },
+      hotel_travel: { cables: 4, dumbbells: 3, bodyweight: 1 },
+      home_bodyweight: { bodyweight: 1 },
+      custom: { barbell: 6, smith: 5, machines: 4, cables: 4, bench: 3, dumbbells: 2, bodyweight: 1 }
+    };
+    const ranks = rankMap[gk] || rankMap.custom;
+    const preferCompound = ['gain_weight', 'build_muscle', 'strength', 'lose_fat'].includes(prefs.goalKey || 'gain_weight');
+    list.sort((a, b) => {
+      if (preferCompound) {
+        const cDiff = (isCompound(b) ? 1 : 0) - (isCompound(a) ? 1 : 0);
+        if (cDiff !== 0) return cDiff;
+      }
+      const rDiff = (ranks[b.equipment] || 0) - (ranks[a.equipment] || 0);
+      return rDiff;
+    });
+    buckets[g] = list;
+  });
+  const selected = [];
+  let round = 0;
+  while (selected.length < target && round < 8) {
+    for (const g of groups) {
+      if (selected.length >= target) break;
+      const item = buckets[g] && buckets[g][round];
+      if (item && !selected.some(s => s.id === item.id)) {
+        const gSpec = getGoalSpec();
+        selected.push({ ...item, sets: gSpec.sets, reps: gSpec.reps });
+      }
+    }
+    round++;
+  }
+  return selected;
+}
+
+let restInterval = null, stretchInterval = null;
+function stopRestTimer() {
+  if (restInterval) { clearInterval(restInterval); restInterval = null; }
+  state.restTimer.running = false; state.restTimer.secondsLeft = 0;
+}
+function startRestTimer(secs = 60) {
+  stopRestTimer();
+  state.restTimer.total = secs; state.restTimer.secondsLeft = secs; state.restTimer.running = true;
+  if (state.activeTab === 'workout') render();
+  restInterval = setInterval(() => {
+    if (!state.restTimer.running) return;
+    state.restTimer.secondsLeft--;
+    const el = document.getElementById('rest-timer-secs');
+    if (el) el.textContent = `${state.restTimer.secondsLeft}s`;
+    if (state.restTimer.secondsLeft <= 0) {
+      stopRestTimer(); playChime(); showToast('Rest done — ready for your next set!');
+      if (state.activeTab === 'workout') render();
+    }
+  }, 1000);
+}
+function stopStretchTimer() {
+  if (stretchInterval) { clearInterval(stretchInterval); stretchInterval = null; }
+  state.stretchRunning = false;
+}
+function startStretchTimer() {
+  stopStretchTimer();
+  const cur = STRETCH_MOVES[state.stretchIdx] || STRETCH_MOVES[0];
+  if (!state.stretchSecLeft || state.stretchSecLeft <= 0) state.stretchSecLeft = cur.secs;
+  state.stretchRunning = true;
+  stretchInterval = setInterval(() => {
+    if (!state.stretchRunning) return;
+    state.stretchSecLeft--;
+    const el = document.getElementById('stretch-timer-disp');
+    const bar = document.getElementById('stretch-timer-bar');
+    if (el) el.textContent = `${state.stretchSecLeft}s`;
+    if (bar) bar.style.width = `${Math.max(0, Math.round((state.stretchSecLeft / cur.secs) * 100))}%`;
+    if (state.stretchSecLeft <= 0) {
+      playChime();
+      if (state.stretchIdx + 1 < STRETCH_MOVES.length) {
+        state.stretchIdx++; state.stretchSecLeft = STRETCH_MOVES[state.stretchIdx].secs;
+        showToast(`Next stretch: ${STRETCH_MOVES[state.stretchIdx].name}`);
+        render();
+      } else {
+        stopStretchTimer(); state.bodyCheck.moved = true; addXP(15, 'Stretch routine complete!'); render();
+      }
+    }
+  }, 1000);
+}
+
+function ensureCheckoffs(ex) {
+  const target = getEffectiveSets(ex);
+  if (!state.workoutCheckoffs[ex.id] || state.workoutCheckoffs[ex.id].length !== target) {
+    state.workoutCheckoffs[ex.id] = Array(target).fill(false);
+  }
+  return state.workoutCheckoffs[ex.id];
+}
+
+/* Web Audio Soundscapes */
+function ensureAudio() {
+  if (!audioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) audioCtx = new Ctx();
+  }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+}
+function stopNoise() {
+  if (noiseNode) { try { noiseNode.stop(); noiseNode.disconnect(); } catch (e) {} noiseNode = null; }
+  if (noiseGain) { try { noiseGain.disconnect(); } catch (e) {} noiseGain = null; }
+}
+function toggleNoise(type, forceOn = false) {
+  if ((!forceOn && state.timer.noise === type) || type === 'off') {
+    state.timer.noise = 'off'; stopNoise(); saveState();
+    if (state.activeTab === 'focus' && state.focusSub === 'focus') render();
+    return;
+  }
+  ensureAudio();
+  if (!audioCtx) { showToast('Audio unavailable in this browser.'); return; }
+  stopNoise();
+  const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * 2, audioCtx.sampleRate);
+  const out = buf.getChannelData(0);
+  if (type === 'brown') {
+    let last = 0;
+    for (let i = 0; i < out.length; i++) { const w = Math.random() * 2 - 1; out[i] = (last + 0.02 * w) / 1.02; last = out[i]; out[i] *= 2.8; }
+  } else if (type === 'pink') {
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    for (let i = 0; i < out.length; i++) {
+      const w = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.96900 * b2 + w * 0.1538520;
+      b3 = 0.86650 * b3 + w * 0.3104856; b4 = 0.55000 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.0168980;
+      out[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11; b6 = w * 0.115926;
+    }
+  } else {
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < out.length; i++) { const w = Math.random() * 2 - 1; b0 = 0.997 * b0 + w * 0.029; b1 = 0.985 * b1 + w * 0.032; b2 = 0.95 * b2 + w * 0.048; out[i] = (b0 + b1 + b2 + w * 0.05) * 0.9; }
+  }
+  noiseNode = audioCtx.createBufferSource(); noiseNode.buffer = buf; noiseNode.loop = true;
+  const filter = audioCtx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = type === 'brown' ? 420 : type === 'pink' ? 950 : 1500;
+  const baseVol = typeof state.timer.volume === 'number' ? state.timer.volume : 0.16;
+  noiseGain = audioCtx.createGain(); noiseGain.gain.value = type === 'rain' ? baseVol * 0.7 : baseVol;
+  noiseNode.connect(filter); filter.connect(noiseGain); noiseGain.connect(audioCtx.destination);
+  noiseNode.start();
+  state.timer.noise = type; saveState();
+  showToast(type === 'brown' ? 'Brown noise on.' : type === 'pink' ? 'Pink noise on.' : 'Soft rain on.');
+  if (state.activeTab === 'focus' && state.focusSub === 'focus') render();
+}
+function playChime() {
+  ensureAudio(); if (!audioCtx) return;
+  try {
+    const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+    osc.type = 'sine'; osc.frequency.setValueAtTime(528, audioCtx.currentTime);
+    g.gain.setValueAtTime(0.08, audioCtx.currentTime); g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 1.1);
+    osc.connect(g); g.connect(audioCtx.destination); osc.start(); osc.stop(audioCtx.currentTime + 1.1);
+  } catch (e) {}
+}
+
+/* Timer Engine */
+function formatTime(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+function startTimerTick() {
+  if (timerInterval) clearInterval(timerInterval);
+  state.timer.running = true; updateGlobalCounters();
+  timerInterval = setInterval(() => {
+    if (!state.timer.running) return;
+    if (state.timer.secondsLeft > 0) {
+      state.timer.secondsLeft--;
+      const el = document.getElementById('timer-display');
+      const mini = document.getElementById('home-mini-timer');
+      if (mini) mini.textContent = formatTime(state.timer.secondsLeft);
+      const ring = document.getElementById('timer-progress-ring');
+      if (el) el.textContent = formatTime(state.timer.secondsLeft);
+      if (ring) {
+        const total = (state.timer.mode === 'work' ? state.timer.workMins : state.timer.breakMins) * 60;
+        const circ = 2 * Math.PI * 88;
+        ring.style.strokeDashoffset = circ * (1 - (total > 0 ? state.timer.secondsLeft / total : 0));
+      }
+      const totalSec = (state.timer.mode === 'work' ? state.timer.workMins : state.timer.breakMins) * 60;
+      if (state.timer.mode === 'work' && totalSec >= 600 && state.timer.secondsLeft === Math.floor(totalSec / 2)) {
+        showToast('Midpoint check-in: relax your shoulders & sip water!');
+      }
+    } else {
+      clearInterval(timerInterval); timerInterval = null; state.timer.running = false; playChime();
+      if (state.timer.mode === 'work') {
+        const boundId = state.timer.boundTaskId;
+        state.focusHistory.unshift({ id: 'fh-' + Date.now(), label: state.timer.label || 'Focus Sprint', minutes: state.timer.workMins, date: new Date().toISOString() });
+        addXP(25, `Finished ${state.timer.workMins}m sprint!`);
+        state.timer.mode = 'break'; state.timer.secondsLeft = state.timer.breakMins * 60;
+        if (boundId) {
+          const bt = state.tasks.find(t => t.id === boundId && !t.done);
+          if (bt) {
+            showConfirm('Sprint complete!', `Mark "${bt.title}" as done?`, () => {
+              bt.done = true; addXP(15, `Completed "${bt.title}"`); state.timer.boundTaskId = ''; saveState(); render();
+            });
+          }
+        }
+        if (state.timer.autoBreak) startTimerTick();
+      } else {
+        showToast('Break complete — ready whenever you are.'); state.timer.mode = 'work'; state.timer.secondsLeft = state.timer.workMins * 60;
+      }
+      saveState(); render();
+    }
+  }, 1000);
+}
+function pauseTimer() {
+  state.timer.running = false;
+  if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+  updateGlobalCounters();
+  if (state.activeTab === 'focus' && state.focusSub === 'focus') render();
+}
+function startFocusPreset(workMins, breakMins, label) {
+  pauseTimer();
+  state.timer.workMins = workMins; state.timer.breakMins = breakMins;
+  state.timer.mode = 'work'; state.timer.secondsLeft = workMins * 60;
+  state.timer.label = label || `${workMins}/${breakMins} Focus`;
+  saveState();
+  if (state.activeTab === 'focus' && state.focusSub === 'focus') render();
+}
+
+/* Modals & Toasts */
+function escapeHtml(str) {
+  return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function showToast(msg, onUndo) {
+  const box = document.getElementById('toast-container');
+  const div = document.createElement('div');
+  div.className = 'toast-enter pointer-events-auto card px-3.5 py-2.5 text-sm font-medium flex items-center gap-2 shadow-lg border-l-4 border-l-calm-500';
+  div.innerHTML = `<i data-lucide="check-circle-2" class="w-4 h-4 text-sage-500 shrink-0"></i><span class="flex-1">${escapeHtml(msg)}</span>${onUndo ? `<button type="button" class="toast-undo text-xs font-bold text-accent underline ml-1">Undo</button>` : ''}`;
+  box.appendChild(div);
+  if (onUndo) {
+    div.querySelector('.toast-undo')?.addEventListener('click', () => { onUndo(); div.remove(); });
+  }
+  if (window.lucide) lucide.createIcons({ nodes: [div] });
+  setTimeout(() => { if (div.isConnected) { div.style.opacity = '0'; div.style.transition = 'opacity 0.25s'; setTimeout(() => div.remove(), 260); } }, onUndo ? 4200 : 2800);
+}
+function showConfirm(title, msg, onConfirm) {
+  document.getElementById('confirm-title').textContent = title;
+  document.getElementById('confirm-msg').textContent = msg;
+  confirmCallback = onConfirm;
+  const m = document.getElementById('confirm-modal'); m.classList.remove('hidden'); m.classList.add('flex');
+}
+function closeConfirm() { const m = document.getElementById('confirm-modal'); m.classList.add('hidden'); m.classList.remove('flex'); confirmCallback = null; }
+function openDetailModal(title, html) {
+  document.getElementById('detail-title').textContent = title;
+  document.getElementById('detail-body').innerHTML = html;
+  const m = document.getElementById('detail-modal'); m.classList.remove('hidden'); m.classList.add('flex');
+  if (window.lucide) lucide.createIcons({ nodes: [m] });
+}
+function closeDetailModal() { const m = document.getElementById('detail-modal'); m.classList.add('hidden'); m.classList.remove('flex'); }
+function openStuckModal() {
+  const body = document.getElementById('stuck-modal-body');
+  body.innerHTML = `<div class="space-y-2.5">${STUCK_OPTIONS.map(opt => `
+    <div class="p-3.5 rounded-xl border border-theme hover:border-calm-500/40 transition cursor-pointer stuck-choice" data-stuck="${opt.id}">
+      <div class="flex items-center gap-3">
+        <div class="w-8 h-8 rounded-lg ${opt.color} flex items-center justify-center shrink-0"><i data-lucide="${opt.icon}" class="w-4 h-4"></i></div>
+        <div class="font-semibold text-sm">${opt.label}</div>
+        <i data-lucide="chevron-right" class="w-4 h-4 ml-auto text-muted"></i>
+      </div>
+      <div class="hidden mt-3 pt-3 border-t border-theme stuck-detail">
+        <p class="text-sm text-muted leading-relaxed mb-3">${opt.action}</p>
+        <button class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-accent text-white stuck-cta" data-stuck-cta="${opt.id}">${opt.cta}</button>
+      </div>
+    </div>`).join('')}</div>`;
+  const m = document.getElementById('stuck-modal'); m.classList.remove('hidden'); m.classList.add('flex');
+  if (window.lucide) lucide.createIcons({ nodes: [m] });
+  body.querySelectorAll('.stuck-choice').forEach(el => {
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('.stuck-cta')) return;
+      body.querySelectorAll('.stuck-detail').forEach(d => d.classList.add('hidden'));
+      el.querySelector('.stuck-detail').classList.remove('hidden');
+    });
+  });
+  body.querySelectorAll('.stuck-cta').forEach(btn => {
+    btn.addEventListener('click', (e) => { e.stopPropagation(); const opt = STUCK_OPTIONS.find(o => o.id === btn.dataset.stuckCta); if (opt) opt.ctaAction(); });
+  });
+}
+function closeStuckModal() { const m = document.getElementById('stuck-modal'); m.classList.add('hidden'); m.classList.remove('flex'); }
+
+function destroyCharts() {
+  Object.values(charts).forEach(c => { try { c.destroy(); } catch (e) {} });
+  charts = {};
+}
+
+function updateGlobalCounters() {
+  const openTasks = state.tasks.filter(t => !t.done).length;
+  const badge = document.getElementById('nav-task-badge'); if (badge) badge.textContent = String(openTasks);
+  const sxp = document.getElementById('sidebar-xp'); if (sxp) sxp.textContent = `${state.momentumXP} XP`;
+  const mxp = document.getElementById('mobile-xp'); if (mxp) mxp.textContent = `${state.momentumXP} XP`;
+  const dot = document.getElementById('nav-timer-dot'); if (dot) dot.classList.toggle('hidden', !state.timer.running);
+}
+
+function navigate(tab) { if (tab !== 'focus') { state.zenMode = false; stopBreathing(); }
+  if (tab !== 'workout') { stopStretchTimer(); } state.activeTab = tab; saveState(); render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+
+const SUPPORT_MODES = {
+  survival: { label: 'Survival', short: 'Bare min', color: 'bg-sage-500/15 text-sage-600 dark:text-emerald-300', desc: 'Only water, food, meds & 1 tiny win. Extra clutter hidden.' },
+  gentle: { label: 'Gentle', short: 'Low demand', color: 'bg-calm-500/15 text-calm-600 dark:text-sky-300', desc: 'Lower pace, fewer tasks, soft transitions.' },
+  standard: { label: 'Standard', short: 'Balanced', color: 'bg-accent-soft text-accent', desc: 'Full assistant flow across all tabs.' },
+  hyperfocus: { label: 'Hyperfocus Guard', short: 'Guard on', color: 'bg-warm-500/15 text-warm-600 dark:text-amber-300', desc: 'Adds reminders to hydrate, eat & pause.' }
+};
+
+function getAssistantNudge() {
+  const hour = new Date().getHours();
+  const open = state.tasks.filter(t => !t.done);
+  const urgent = open.find(t => t.priority === 'urgent');
+  const meals = getMealsTotals();
+  const dueTomorrow = state.assignments.find(a => a.progress < 100 && a.dueDays <= 1);
+  if (state.mood === 'overloaded') {
+    return { icon: 'wind', title: 'Overload check', text: 'Your mood is set to Overloaded. Pause extra input, dim a screen, or do 60s of box breathing.', cta: 'Sensory Reset', action: 'go_reset' };
+  }
+  if (state.mood === 'scattered') {
+    return { icon: 'shuffle', title: 'Scattered brain? Let me pick.', text: 'Skip choosing from the full list — let me hand you one tiny doable step.', cta: 'Pick For Me', action: 'pick_one' };
+  }
+  if (state.supportMode === 'survival') {
+    return { icon: 'shield', title: 'Survival Mode active', text: 'Your only job right now is body basics (water, food, meds) and resting without guilt.', cta: 'Open Body Check', action: 'body_focus' };
+  }
+  if (!state.bodyCheck.water && state.hydration < 2 && hour >= 10) {
+    return { icon: 'droplets', title: 'Quick hydration cue', text: 'A few sips of water right now helps steady focus and energy.', cta: '+1 Cup', action: 'add_water' };
+  }
+  if (hour >= 12 && meals.protein < 15 && !state.bodyCheck.fed) {
+    return { icon: 'utensils', title: 'Fuel check', text: "You're light on fuel so far today. Grabbing a quick 5-min snack can lift brain fog.", cta: 'Quick Snack Ideas', action: 'go_meals' };
+  }
+  if (state.supportMode === 'hyperfocus') {
+    return { icon: 'eye', title: 'Hyperfocus guard', text: 'Quick scan: unclench your jaw, drop your shoulders, sip water, and decide when to stop.', cta: 'Breathe 60s', action: 'go_reset' };
+  }
+  if (dueTomorrow) {
+    return { icon: 'graduation-cap', title: 'Coming up soon', text: `"${dueTomorrow.title}" is due soon (${dueTomorrow.progress}% done). Even 15 focused minutes helps.`, cta: 'Start 15m Sprint', action: 'sprint_school' };
+  }
+  if (urgent) {
+    return { icon: 'sparkles', title: 'One calm next step', text: `Start with "${urgent.title}" — just 2 minutes of setup counts.`, cta: 'Focus Now', action: 'focus_urgent' };
+  }
+  return { icon: 'sun', title: 'You have breathing room', text: 'Nothing urgent is pressing. Check your routines or take a guilt-free recharge.', cta: 'Pick For Me', action: 'pick_one' };
+}
+
+function openPickForMe() {
+  const open = state.tasks.filter(t => !t.done);
+  if (!open.length) { showToast('All tasks are done — enjoy the break!'); return; }
+  const pool = state.supportMode === 'survival' ? open.filter(t => t.energy === 1 || t.priority === 'urgent') : open;
+  const list = pool.length ? pool : open;
+  const pick = list[Math.floor(Math.random() * list.length)];
+  openDetailModal('Decision Helper — Just One Thing', `
+    <div class="p-4 rounded-2xl surface-muted mb-4">
+      <div class="text-[11px] font-semibold uppercase text-muted mb-1">Ignore the rest for now</div>
+      <div class="text-base font-bold">${escapeHtml(pick.title)}</div>
+      <div class="text-xs text-muted mt-1">~${pick.minutes} min · Energy ${pick.energy}/3</div>
+    </div>
+    <p class="text-xs text-muted mb-4">Permission to do just 2 minutes of setup, or swap if your brain says "nope" right now.</p>
+    <div class="flex gap-2">
+      <button id="pfm-swap" class="flex-1 py-2.5 rounded-xl text-xs font-semibold surface-muted">Swap</button>
+      <button id="pfm-start" class="flex-[2] py-2.5 rounded-xl text-xs font-semibold bg-accent text-white">Start ${Math.min(25, Math.max(5, pick.minutes || 15))}m Timer</button>
+    </div>
+  `);
+  document.getElementById('pfm-swap')?.addEventListener('click', () => openPickForMe());
+  document.getElementById('pfm-start')?.addEventListener('click', () => {
+    closeDetailModal();
+    startFocusPreset(Math.min(25, Math.max(5, pick.minutes || 15)), 5, pick.title);
+    state.focusSub = 'focus';
+    navigate('focus');
+  });
+}
+
+function calcLeaveTimes() {
+  const lp = state.leavePlanner;
+  const parts = (lp.arriveAt || '14:00').split(':').map(Number);
+  const arriveMins = (parts[0] || 0) * 60 + (parts[1] || 0);
+  const leaveMins = arriveMins - (Number(lp.commuteMins) || 0) - (Number(lp.bufferMins) || 0);
+  const prepMins = leaveMins - (Number(lp.prepMins) || 0);
+  const fmt = (total) => {
+    const m = ((total % 1440) + 1440) % 1440;
+    const hh = Math.floor(m / 60), mm = m % 60;
+    const ap = hh >= 12 ? 'PM' : 'AM';
+    const h12 = hh % 12 === 0 ? 12 : hh % 12;
+    return `${h12}:${String(mm).padStart(2, '0')} ${ap}`;
+  };
+  return { leave: fmt(leaveMins), prep: fmt(prepMins) };
+}
+
+function getTimeAnchorInfo() {
+  const now = new Date();
+  const minsNow = now.getHours() * 60 + now.getMinutes();
+  const timeStr = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const blocks = [
+    { name: 'Morning', end: 11 * 60 },
+    { name: 'Midday', end: 15 * 60 },
+    { name: 'Afternoon', end: 19 * 60 },
+    { name: 'Evening', end: 23 * 60 }
+  ];
+  const cur = blocks.find(b => minsNow < b.end) || { name: 'Late Night', end: 24 * 60 };
+  const left = Math.max(0, cur.end - minsNow);
+  const hrs = Math.floor(left / 60), rm = left % 60;
+  const leftStr = hrs > 0 ? `${hrs}h ${rm}m left` : `${rm}m left`;
+  return { timeStr, block: cur.name, leftStr };
+}
+
+function getHardStopCountdown() {
+  const now = new Date();
+  const minsNow = now.getHours() * 60 + now.getMinutes();
+  const [hh, mm] = (state.hardStop.time || '16:00').split(':').map(Number);
+  const target = (hh || 0) * 60 + (mm || 0);
+  const diff = target - minsNow;
+  if (diff <= -15) return 'Passed for today';
+  if (diff <= 0) return 'Happening now';
+  const h = Math.floor(diff / 60), m = diff % 60;
+  return h > 0 ? `in ${h}h ${m}m` : `in ${m}m`;
+}
+
+const MOODS = [
+  ['calm', 'Calm'],
+  ['scattered', 'Scattered'],
+  ['wired', 'Wired'],
+  ['overloaded', 'Overloaded'],
+  ['flat', 'Flat']
+];
+
+function getEnergyMeta(lvl) {
+  const m = {
+    1: { label: 'Running Low', color: 'text-sage-600 bg-sage-500/15', tip: 'Protect your battery — one 5-minute win counts as a full day.' },
+    2: { label: 'Gentle Pace', color: 'text-calm-600 bg-calm-500/15', tip: 'Stick to low-friction tasks or a short 15-minute sprint.' },
+    3: { label: 'Steady', color: 'text-calm-600 bg-calm-500/15', tip: 'Good rhythm for one medium task plus a stretch break.' },
+    4: { label: 'Focused', color: 'text-warm-600 bg-warm-500/15', tip: 'Ride this wave on the task or assignment that matters most.' },
+    5: { label: 'Full Spark', color: 'text-plum-600 bg-plum-500/15', tip: 'Strong momentum! Set a break timer so you don’t burn out.' }
+  };
+  return m[lvl] || m[3];
+}
+
+function getMealsTotals() {
+  return state.meals.reduce((a, m) => ({ cal: a.cal + (Number(m.cal) || 0), protein: a.protein + (Number(m.protein) || 0) }), { cal: 0, protein: 0 });
+}
+
+function computeStudySpread() {
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(); d.setDate(d.getDate() + i);
+    return { label: i === 0 ? 'Today' : i === 1 ? 'Tmrw' : d.toLocaleDateString('en-US', { weekday: 'short' }), mins: 0 };
+  });
+  state.assignments.forEach(a => {
+    const rem = Math.max(0, (Number(a.estHours) || 0) * 60 * (1 - (Number(a.progress) || 0) / 100));
+    const span = Math.max(1, Math.min(7, Number(a.dueDays) || 1));
+    for (let i = 0; i < span; i++) days[i].mins += rem / span;
+  });
+  days.forEach(d => d.mins = Math.round(d.mins));
+  return days;
+}
+
+/* Sub-tab bar helper */
+function subTabs(items, active, dataAttr) {
+  return `<div class="flex gap-1 p-1 rounded-xl surface-muted border border-theme overflow-x-auto no-scrollbar self-start max-w-full">
+    ${items.map(([id, label]) => `
+      <button ${dataAttr}="${id}" class="whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition ${active === id ? 'bg-white dark:bg-slate-800 shadow-sm text-accent' : 'text-muted hover:text-slate-800 dark:hover:text-slate-200'}">${label}</button>
+    `).join('')}
+  </div>`;
+}
+
+/* Context-aware Coach reply */
+function generateCoachReply(text) {
+  const q = text.toLowerCase();
+  const open = state.tasks.filter(t => !t.done);
+  const urgent = open.filter(t => t.priority === 'urgent');
+  const next = urgent[0] || open.find(t => t.energy <= state.energy) || open[0];
+  const mealTotals = getMealsTotals();
+  const dueSoon = [...state.assignments].filter(a => a.progress < 100).sort((a, b) => a.dueDays - b.dueDays)[0];
+  const opener = state.user.coachingStyle === 'playful' ? "Okay brain, let's team up!" : state.user.coachingStyle === 'direct' ? "Cleanest next move:" : "I've got you — let's keep this gentle:";
+
+  if (q.includes('pick') || q.includes('paralyzed') || q.includes('stuck') || q.includes('start')) {
+    if (!next) return `${opener} Your list is clear! Drink water, stretch, and enjoy the breathing room.`;
+    return `${opener} Skip the whole list and touch **"${next.title}"** (~${next.minutes}m). Spend 2 minutes setting up only. Stopping after 2 minutes still counts.`;
+  }
+  if (q.includes('break down') || q.includes('hardest')) {
+    const h = [...open].sort((a, b) => b.minutes - a.minutes)[0];
+    if (!h) return `${opener} No heavy tasks open right now!`;
+    return `${opener} Shrink **"${h.title}"**:\n1. Open the materials & write a messy placeholder title (2m).\n2. Do just the easiest 20%.\n3. Save and log the win. (Tap the wand icon in **Home → Tasks** to attach these steps.)`;
+  }
+  if (q.includes('2 hour') || q.includes('plan')) {
+    return `${opener} Realistic 2-hour block:\n• 0:00–0:20 — **${next?.title || 'Quick win'}**\n• 0:20–0:25 — Water + stretch\n• 0:25–0:55 — **${dueSoon?.title || 'Focused task'}**\n• 0:55–1:10 — Protein snack reset\n• 1:10–1:35 — 25m Sprint\n• 1:35–2:00 — Buffer & wrap-up.`;
+  }
+  if (q.includes('school') || q.includes('due')) {
+    if (!dueSoon) return `${opener} Every assignment looks complete!`;
+    return `${opener} Nearest deadline: **${dueSoon.title}** (due in ${dueSoon.dueDays}d, ${dueSoon.progress}% done). Spread target today: **${computeStudySpread()[0].mins} min**.`;
+  }
+  if (q.includes('protein') || q.includes('meal') || q.includes('snack')) {
+    const rem = Math.max(0, state.proteinGoal - mealTotals.protein);
+    return `${opener} You're at **${mealTotals.protein}g protein** (${rem}g to go). Easy picks: Greek yogurt (18g), breakfast sausage links (13g), almonds (6g), pecans (3g), or a shake (25g).`;
+  }
+  if (q.includes('decide') || q.includes('choose')) {
+    if (!next) return `${opener} Your list is clear — rest counts!`;
+    return `${opener} I'll hold the decision for you: do **"${next.title}"** for just 5 minutes. Everything else is muted until that timer rings.`;
+  }
+  if (q.includes('sensory') || q.includes('overload') || q.includes('loud')) {
+    return `${opener} Instant sensory triage:
+1. Lower noise or swap to **Brown Noise**.
+2. Dim light / close extra tabs.
+3. Check temperature, tight sleeves, or hunger.
+4. Give yourself 3 minutes in **Focus → Breathe & RSD**.`;
+  }
+  if (q.includes('time blind') || q.includes('leave') || q.includes('late')) {
+    const lt = calcLeaveTimes();
+    return `${opener} Based on your Leave-Time Planner, start getting ready at **${lt.prep}** and head out by **${lt.leave}** (includes your ${state.leavePlanner.bufferMins}m buffer). Adjust it in **Home → Schedule**.`;
+  }
+  if (q.includes('survival')) {
+    state.supportMode = 'survival'; saveState();
+    return `${opener} I've switched you to **Survival Mode**. Water, food, meds, and rest are the whole checklist right now.`;
+  }
+  if (q.includes('wind down') || q.includes('sleep')) {
+    return `${opener} Dump open loops in **Home → Brain Dump**, sip water, dim screens, and launch the **Evening Wind-Down** routine.`;
+  }
+  return `${opener} Energy is **${state.energy}/5** with **${open.length} open task(s)** (${urgent.length} urgent). Pick one tiny win or launch a 15-minute sprint in **Wellness → Focus**.`;
+}
+
+function sendCoachPrompt(text) {
+  const clean = (text || '').trim(); if (!clean) return;
+  state.coachMessages.push({ role: 'user', text: clean });
+  state.coachMessages.push({ role: 'assistant', text: generateCoachReply(clean) });
+  saveState();
+  if (state.activeTab === 'you' && state.youSub === 'coach') render();
+}
+
+/* ========================================================================
+   MAIN RENDER
+   ======================================================================== */
+function render() {
+  applyThemeAndMotion();
+  updateGlobalCounters();
+  destroyCharts();
+
+  document.querySelectorAll('[data-nav]').forEach(btn => {
+    const active = btn.dataset.nav === state.activeTab;
+    if (btn.classList.contains('tab-btn')) btn.classList.toggle('active', active);
+    else {
+      btn.classList.toggle('text-accent', active);
+      btn.classList.toggle('bg-accent-soft', active);
+      btn.classList.toggle('text-muted', !active);
+    }
+  });
+
+  const main = document.getElementById('app-main');
+  switch (state.activeTab) {
+    case 'home': main.innerHTML = viewHome(); bindHome(); break;
+    case 'today': state.activeTab = 'home'; main.innerHTML = viewHome(); bindHome(); break;
+    case 'focus': main.innerHTML = viewFocus(); bindFocus(); break;
+    case 'workout': main.innerHTML = viewWorkout(); bindWorkout(); break;
+    case 'meals': main.innerHTML = viewMeals(); bindMeals(); break;
+    case 'school': main.innerHTML = viewSchool(); bindSchool(); break;
+    case 'you': main.innerHTML = viewYou(); bindYou(); break;
+    default: state.activeTab = 'home'; main.innerHTML = viewHome(); bindHome(); break;
+  }
+  if (window.lucide) lucide.createIcons();
+}
+
+/* -------------------------------- HOME -------------------------------- */
+function viewHome() {
+  const h = new Date().getHours();
+  const greet = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+  const em = getEnergyMeta(state.energy);
+  const sm = SUPPORT_MODES[state.supportMode] || SUPPORT_MODES.standard;
+  const nudge = getAssistantNudge();
+  const ta = getTimeAnchorInfo();
+  const lt = calcLeaveTimes();
+  const hc = state.homeCards || DEFAULT_STATE.homeCards;
+  const openTasks = state.tasks.filter(t => !t.done);
+  const doneTasksCount = state.tasks.filter(t => t.done).length;
+  const taskLimit = state.supportMode === 'survival' ? 1 : state.supportMode === 'gentle' ? 2 : 3;
+  const urgentFirst = [...openTasks].sort((a, b) => (b.priority === 'urgent' ? 1 : 0) - (a.priority === 'urgent' ? 1 : 0)).slice(0, taskLimit);
+  const mealTotals = getMealsTotals();
+  const spread = computeStudySpread();
+  const wkDone = state.currentWorkout.filter(ex => ensureCheckoffs(ex).every(Boolean)).length;
+  const waterPct = Math.min(100, Math.round((state.hydration / state.hydrationGoal) * 100));
+  const bc = state.bodyCheck;
+  const bcDone = Object.values(bc).filter(Boolean).length;
+  const showWrap = hc.wrap && (h >= 19 || state.forceShowWrap);
+
+  const hsub = state.homeSub || 'overview';
+  const subBar = `
+    <div class="flex items-center justify-between gap-3 flex-wrap">
+      ${subTabs([['overview', 'Overview'], ['tasks', `Tasks (${openTasks.length})`], ['routines', 'Routines'], ['schedule', 'Schedule'], ['dump', 'Brain Dump']], hsub, 'data-home-sub')}
+    </div>`;
+
+  if (hsub !== 'overview') {
+    const subContent = hsub === 'tasks' ? renderTodayTasks() : hsub === 'routines' ? renderTodayRoutines() : hsub === 'schedule' ? renderTodaySchedule() : renderTodayDump();
+    return `<div class="space-y-4">${subBar}${subContent}</div>`;
+  }
+
+  return `
+    <div class="space-y-4">
+      ${subBar}
+      <!-- #4 Live Mini-Timer Pill (only shown when Focus timer is running or paused mid-sprint) -->
+      ${(state.timer.running || state.timer.secondsLeft < (state.timer.mode === 'work' ? state.timer.workMins : state.timer.breakMins) * 60) ? `
+        <div class="card px-4 py-2.5 flex items-center justify-between gap-3 border-l-4 border-l-sage-500">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-2 h-2 rounded-full ${state.timer.running ? 'bg-sage-500 animate-pulse' : 'bg-warm-500'} shrink-0"></span>
+            <span class="text-xs font-semibold truncate">${escapeHtml(state.timer.label)}</span>
+            <span id="home-mini-timer" class="text-xs font-bold tabular-nums text-accent shrink-0">${formatTime(state.timer.secondsLeft)}</span>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button id="home-mini-toggle" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent">${state.timer.running ? 'Pause' : 'Resume'}</button>
+            <button data-goto="focus" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold surface-muted">Open</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- #1 Compact Greeting + Support Mode + Energy Bar + #11 Customize toggle -->
+      <section class="card p-4 sm:p-5">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2 text-xs text-muted mb-0.5">
+              <span>${new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}</span>
+              <span>·</span>
+              <span class="font-semibold text-accent">${sm.label}</span>
+              <span>·</span>
+              <span>${state.momentumXP} XP</span>
+            </div>
+            <h2 class="text-xl sm:text-2xl font-bold tracking-tight">${greet}, ${escapeHtml(state.user.name)}.</h2>
+          </div>
+          <button id="toggle-home-customize" class="p-2 rounded-xl surface-muted hover:opacity-80 shrink-0" title="Customize Home cards" aria-label="Customize Home cards">
+            <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <!-- #11 Inline Show/Hide Customizer -->
+        ${state.homeCustomizeOpen ? `
+          <div class="mt-3 p-3.5 rounded-xl surface-muted border border-theme">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-[11px] font-bold uppercase tracking-wider text-muted">Show or hide Home cards</span>
+              <button id="toggle-wrap-preview" class="text-[11px] font-semibold text-accent hover:underline">${state.forceShowWrap ? 'Hide evening wrap' : 'Preview evening wrap'}</button>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              ${[
+                ['timeAnchor', 'Time Anchor'],
+                ['hardStop', 'Next Hard Stop'],
+                ['mood', 'Mood Check'],
+                ['bodyBasics', 'Body Basics'],
+                ['launchers', 'Quick Launchers'],
+                ['anchor', 'Anchor Habit'],
+                ['wrap', 'Evening Wrap'],
+                ['hydration', 'Hydration'],
+                ['glance', 'Today at a Glance']
+              ].map(([k, lbl]) => `
+                <button data-home-card-toggle="${k}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${hc[k] ? 'bg-accent text-white border-transparent' : 'border-theme bg-white/60 dark:bg-slate-800/60 text-muted'}">${hc[k] ? '✓ ' : ''}${lbl}</button>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        <!-- Compact single-row Support Mode + Energy bar -->
+        <div class="mt-3.5 pt-3.5 border-t border-theme flex flex-col lg:flex-row lg:items-center gap-3">
+          <div class="flex-1 flex flex-wrap items-center gap-1.5">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-muted mr-1">Mode</span>
+            ${Object.entries(SUPPORT_MODES).map(([k, v]) => `
+              <button data-support-mode="${k}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${state.supportMode === k ? 'bg-accent text-white border-transparent' : 'border-theme surface-muted hover:opacity-85'}">${v.label}</button>
+            `).join('')}
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-muted mr-1">Energy</span>
+            ${[1, 2, 3, 4, 5].map(n => `
+              <button data-energy="${n}" class="w-8 h-8 rounded-lg text-xs font-bold border transition ${state.energy === n ? 'bg-accent text-white border-transparent' : 'border-theme surface-muted hover:opacity-85'}">${n}</button>
+            `).join('')}
+            <span class="hidden sm:inline text-[11px] font-semibold px-2 py-0.5 rounded-full ${em.color} ml-1">${em.label}</span>
+          </div>
+        </div>
+
+        <!-- #6 Quick Mood / Overwhelm Check-In -->
+        ${hc.mood ? `
+          <div class="mt-3 pt-3 border-t border-theme flex flex-wrap items-center gap-1.5">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-muted mr-1">Mood</span>
+            ${MOODS.map(([k, lbl]) => `
+              <button data-mood="${k}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${state.mood === k ? 'bg-plum-500 text-white border-plum-500' : 'border-theme surface-muted hover:opacity-85'}">${lbl}</button>
+            `).join('')}
+          </div>
+        ` : ''}
+      </section>
+
+      <!-- Smart Assistant Next-Step Nudge -->
+      <section class="card px-4 py-3.5 flex flex-col sm:flex-row sm:items-center gap-3 border-l-4 border-l-calm-500">
+        <div class="w-9 h-9 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
+          <i data-lucide="${nudge.icon}" class="w-4 h-4"></i>
+        </div>
+        <div class="flex-1 min-w-0">
+          <div class="text-[11px] font-bold uppercase tracking-wider text-accent">${nudge.title}</div>
+          <p class="text-sm leading-snug">${escapeHtml(nudge.text)}</p>
+        </div>
+        <button data-nudge-action="${nudge.action}" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-accent text-white shrink-0 self-start sm:self-center">${nudge.cta}</button>
+      </section>
+
+      <!-- #5 Time Anchor & #7 Next Hard Stop -->
+      ${(hc.timeAnchor || hc.hardStop) ? `
+        <section class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          ${hc.timeAnchor ? `
+            <div class="card px-4 py-3.5 flex items-center justify-between gap-3">
+              <div>
+                <div class="text-[10px] font-bold uppercase tracking-wider text-muted">Time Anchor · ${ta.block}</div>
+                <div class="text-lg font-bold tabular-nums leading-tight mt-0.5">${ta.timeStr} <span class="text-xs font-medium text-muted">(${ta.leftStr})</span></div>
+              </div>
+              <div class="text-right shrink-0">
+                <div class="text-[10px] font-semibold text-muted uppercase">Leave By</div>
+                <button data-go-sched="1" class="text-xs font-bold text-accent hover:underline">${lt.leave}</button>
+              </div>
+            </div>
+          ` : ''}
+          ${hc.hardStop ? `
+            <div class="card px-4 py-3.5 flex items-center justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-muted mb-0.5">Next Hard Stop</div>
+                <input id="hs-title" type="text" value="${escapeHtml(state.hardStop.title)}" class="w-full text-sm font-semibold bg-transparent border-0 p-0 focus:ring-0 focus:shadow-none" aria-label="Next hard stop title" />
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <input id="hs-time" type="time" value="${escapeHtml(state.hardStop.time)}" class="px-2 py-1 rounded-lg text-xs font-semibold" aria-label="Next hard stop time" />
+                <span id="hs-cd" class="text-[11px] font-bold px-2 py-1 rounded-full bg-warm-500/15 text-warm-600 dark:text-amber-300 whitespace-nowrap">${getHardStopCountdown()}</span>
+              </div>
+            </div>
+          ` : ''}
+        </section>
+      ` : ''}
+
+      <!-- #8 Body Basics Check-In (auto-synced with Hydration, Meals & Meds!) -->
+      ${hc.bodyBasics ? `
+        <section class="card p-3.5 sm:p-4">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-[11px] font-bold text-muted uppercase tracking-wider">Body Basics <span class="font-normal">(auto-syncs with logs)</span></span>
+            <span class="text-xs font-semibold text-sage-600 dark:text-emerald-300">${bcDone}/5 checked</span>
+          </div>
+          <div class="grid grid-cols-3 sm:grid-cols-5 gap-2">
+            ${[['water', 'Water', 'droplets'], ['fed', 'Fed', 'utensils'], ['meds', 'Meds', 'pill'], ['moved', 'Moved', 'footprints'], ['rested', 'Rested', 'moon']].map(([k, lbl, ic]) => `
+              <button data-body-check="${k}" class="py-2 px-2 rounded-xl text-xs font-semibold border flex items-center justify-center gap-1.5 transition ${bc[k] ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted hover:opacity-85'}">
+                <i data-lucide="${ic}" class="w-3.5 h-3.5"></i><span>${lbl}</span>
+              </button>
+            `).join('')}
+          </div>
+        </section>
+      ` : ''}
+
+      <!-- #10 Pinned Anchor Habit -->
+      ${hc.anchor ? `
+        <section class="card px-4 py-3 flex items-center gap-3">
+          <button id="anchor-done-btn" class="w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 transition ${state.anchorHabit.done ? 'bg-sage-500 border-sage-500 text-white' : 'border-calm-500/50 hover:bg-calm-500/10'}" aria-label="Toggle anchor habit">
+            ${state.anchorHabit.done ? '<i data-lucide="check" class="w-3.5 h-3.5"></i>' : ''}
+          </button>
+          <div class="flex-1 min-w-0">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-muted">Daily Anchor Habit</div>
+            <input id="anchor-text" type="text" value="${escapeHtml(state.anchorHabit.text)}" class="w-full text-sm font-medium bg-transparent border-0 p-0 focus:ring-0 focus:shadow-none ${state.anchorHabit.done ? 'line-through text-muted' : ''}" aria-label="Anchor habit text" />
+          </div>
+        </section>
+      ` : ''}
+
+      <!-- Quick Launchers -->
+      ${hc.launchers ? `
+        <section class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <button data-quick="pick" class="card p-3.5 text-left hover:opacity-95 transition flex items-center gap-3">
+            <div class="w-9 h-9 rounded-xl bg-calm-500/15 text-calm-600 dark:text-sky-300 flex items-center justify-center shrink-0"><i data-lucide="shuffle" class="w-4 h-4"></i></div>
+            <div class="min-w-0"><div class="text-sm font-semibold truncate">Pick For Me</div><div class="text-[11px] text-muted truncate">End freeze</div></div>
+          </button>
+          <button data-quick="stuck" class="card p-3.5 text-left hover:opacity-95 transition flex items-center gap-3">
+            <div class="w-9 h-9 rounded-xl bg-warm-500/15 text-warm-600 dark:text-amber-300 flex items-center justify-center shrink-0"><i data-lucide="life-buoy" class="w-4 h-4"></i></div>
+            <div class="min-w-0"><div class="text-sm font-semibold truncate">I'm Stuck</div><div class="text-[11px] text-muted truncate">Shrink wall</div></div>
+          </button>
+          <button data-quick="dump" class="card p-3.5 text-left hover:opacity-95 transition flex items-center gap-3">
+            <div class="w-9 h-9 rounded-xl bg-plum-500/15 text-plum-600 dark:text-purple-300 flex items-center justify-center shrink-0"><i data-lucide="inbox" class="w-4 h-4"></i></div>
+            <div class="min-w-0"><div class="text-sm font-semibold truncate">Brain Dump</div><div class="text-[11px] text-muted truncate">Capture fast</div></div>
+          </button>
+          <button data-quick="reset" class="card p-3.5 text-left hover:opacity-95 transition flex items-center gap-3">
+            <div class="w-9 h-9 rounded-xl bg-sage-500/15 text-sage-600 dark:text-emerald-300 flex items-center justify-center shrink-0"><i data-lucide="wind" class="w-4 h-4"></i></div>
+            <div class="min-w-0"><div class="text-sm font-semibold truncate">Sensory Reset</div><div class="text-[11px] text-muted truncate">Breathe</div></div>
+          </button>
+        </section>
+      ` : ''}
+
+      <!-- Main Grid: Urgent & Right Now (#2 Quick Add + #3 Undo) + Hydration & Glance -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <section class="card p-4 sm:p-5 lg:col-span-2">
+          <div class="flex items-center justify-between mb-3">
+            <div>
+              <h3 class="text-base font-bold">${state.supportMode === 'survival' ? 'Just 1 Thing Today' : 'Urgent & Right Now'}</h3>
+              <p class="text-xs text-muted">${doneTasksCount} done · ${openTasks.length} remaining</p>
+            </div>
+            <button data-home-sub-jump="tasks" class="text-xs font-semibold text-accent hover:underline">See all</button>
+          </div>
+          <!-- #2 Inline Quick-Add Task -->
+          <form id="home-quick-add" class="flex gap-2 mb-3">
+            <input id="home-qa-input" type="text" placeholder="Quick-add task or stray thought..." class="flex-1 px-3 py-2 rounded-xl text-sm" required />
+            <button type="submit" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-accent text-white shrink-0">+ Add</button>
+          </form>
+          ${urgentFirst.length === 0 ? `<div class="p-5 text-center rounded-xl surface-muted text-sm font-medium">Everything checked off — take a breather!</div>` : `
+            <div class="space-y-2">
+              ${urgentFirst.map(t => `
+                <div class="flex items-center gap-3 p-3 rounded-xl border border-theme">
+                  <button data-toggle-task="${t.id}" class="w-5 h-5 rounded-md border-2 border-calm-500/60 flex items-center justify-center shrink-0 hover:bg-calm-500/10" aria-label="Complete task"></button>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2">
+                      ${t.priority === 'urgent' ? `<span class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-terra-500/15 text-terra-600">Urgent</span>` : ''}
+                      <span class="text-sm font-medium truncate">${escapeHtml(t.title)}</span>
+                    </div>
+                    <div class="text-xs text-muted mt-0.5">~${t.minutes} min · Energy ${t.energy}/3</div>
+                  </div>
+                  <button data-focus-task="${t.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-accent-soft text-accent shrink-0">Focus</button>
+                </div>`).join('')}
+            </div>`}
+        </section>
+
+        <section class="space-y-4">
+          ${hc.hydration ? `
+            <div class="card p-4 sm:p-5">
+              <div class="flex items-center justify-between mb-2">
+                <div class="flex items-center gap-2"><i data-lucide="droplets" class="w-4 h-4 text-calm-500"></i><h3 class="text-sm font-bold">Hydration</h3></div>
+                <span class="text-xs font-semibold text-muted">${state.hydration}/${state.hydrationGoal} cups</span>
+              </div>
+              <div class="progress-bar-track h-2.5 mb-3"><div class="h-full bg-accent rounded-full transition-all" style="width:${waterPct}%"></div></div>
+              <div class="flex gap-2">
+                <button id="home-w-minus" class="flex-1 py-1.5 rounded-xl text-xs font-semibold surface-muted">−1</button>
+                <button id="home-w-plus" class="flex-[2] py-1.5 rounded-xl text-xs font-semibold bg-accent text-white">+1 Cup</button>
+              </div>
+            </div>
+          ` : ''}
+          ${hc.glance ? `
+            <div class="card p-4 sm:p-5 space-y-2.5">
+              <h3 class="text-sm font-bold">Today at a Glance</h3>
+              <button data-goto="workout" class="w-full flex items-center justify-between text-sm hover:opacity-80"><span class="flex items-center gap-2 text-muted"><i data-lucide="dumbbell" class="w-4 h-4 text-sage-500"></i>Workout</span><span class="font-semibold">${wkDone}/${state.currentWorkout.length} done</span></button>
+              <button data-goto="meals" class="w-full flex items-center justify-between text-sm hover:opacity-80"><span class="flex items-center gap-2 text-muted"><i data-lucide="utensils" class="w-4 h-4 text-warm-500"></i>Fuel</span><span class="font-semibold">${mealTotals.protein}g protein</span></button>
+              <button data-goto="school" class="w-full flex items-center justify-between text-sm hover:opacity-80"><span class="flex items-center gap-2 text-muted"><i data-lucide="graduation-cap" class="w-4 h-4 text-plum-500"></i>School</span><span class="font-semibold">${spread[0].mins} min</span></button>
+            </div>
+          ` : ''}
+        </section>
+      </div>
+
+      <!-- #9 End-of-Day "Good Enough" Wrap -->
+      ${showWrap ? `
+        <section class="card p-5 border-l-4 border-l-plum-500">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="text-sm font-bold flex items-center gap-2"><i data-lucide="moon" class="w-4 h-4 text-plum-500"></i>Good Enough Evening Wrap</h3>
+            <span class="text-[11px] text-muted">Everything small counted today</span>
+          </div>
+          <ul class="text-sm text-muted space-y-1">
+            <li>• <strong class="text-slate-800 dark:text-slate-100">${doneTasksCount}</strong> task(s) moved off your plate & <strong class="text-slate-800 dark:text-slate-100">${state.focusHistory.length}</strong> focus sprint(s) logged.</li>
+            <li>• <strong class="text-slate-800 dark:text-slate-100">${bcDone}/5</strong> body basics cared for · <strong class="text-slate-800 dark:text-slate-100">${state.hydration}</strong> cup(s) of water · <strong class="text-slate-800 dark:text-slate-100">${mealTotals.protein}g</strong> protein.</li>
+            <li>• Tomorrow can hold whatever is left — give yourself permission to clock out.</li>
+          </ul>
+        </section>
+      ` : ''}
+    </div>`;
+}
+
+function bindHome() {
+  document.querySelectorAll('[data-home-sub]').forEach(b => b.addEventListener('click', () => {
+    state.homeSub = b.dataset.homeSub; saveState(); render();
+  }));
+  document.querySelectorAll('[data-home-sub-jump]').forEach(b => b.addEventListener('click', () => {
+    state.homeSub = b.dataset.homeSubJump; saveState(); render();
+  }));
+  if (state.homeSub && state.homeSub !== 'overview') {
+    bindToday();
+    return;
+  }
+  document.getElementById('toggle-home-customize')?.addEventListener('click', () => {
+    state.homeCustomizeOpen = !state.homeCustomizeOpen; saveState(); render();
+  });
+  document.getElementById('toggle-wrap-preview')?.addEventListener('click', () => {
+    state.forceShowWrap = !state.forceShowWrap; saveState(); render();
+  });
+  document.querySelectorAll('[data-home-card-toggle]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.homeCardToggle;
+    state.homeCards[k] = !state.homeCards[k];
+    saveState(); render();
+  }));
+  document.getElementById('home-mini-toggle')?.addEventListener('click', () => {
+    if (state.timer.running) pauseTimer(); else startTimerTick();
+    render();
+  });
+  document.querySelectorAll('[data-support-mode]').forEach(b => b.addEventListener('click', () => {
+    state.supportMode = b.dataset.supportMode;
+    if (state.supportMode === 'survival') state.filterByEnergy = true;
+    saveState(); render(); showToast(`Switched to ${SUPPORT_MODES[state.supportMode].label} mode.`);
+  }));
+  document.querySelectorAll('[data-energy]').forEach(b => b.addEventListener('click', () => { state.energy = Number(b.dataset.energy); saveState(); render(); }));
+  document.querySelectorAll('[data-mood]').forEach(b => b.addEventListener('click', () => { state.mood = b.dataset.mood; saveState(); render(); }));
+  document.querySelectorAll('[data-body-check]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.bodyCheck;
+    const nextVal = !state.bodyCheck[k];
+    state.bodyCheck[k] = nextVal;
+    // #8 Auto-sync with logs
+    if (k === 'water') {
+      if (nextVal && state.hydration === 0) state.hydration = 1;
+      else if (nextVal) state.hydration = Math.min(20, state.hydration + 1);
+    }
+    if (k === 'meds') state.user.medCheck = nextVal ? 'Taken' : 'Not logged today';
+    if (k === 'fed' && nextVal && state.meals.length === 0) {
+      showToast('Fed checked! Tap Fuel & Meals to log details if you want.');
+    } else if (nextVal) {
+      addXP(3, `Body check: ${k}`);
+    } else saveState();
+    render();
+  }));
+  document.getElementById('hs-title')?.addEventListener('change', e => { state.hardStop.title = e.target.value.trim() || 'Next commitment'; saveState(); });
+  document.getElementById('hs-time')?.addEventListener('input', e => {
+    state.hardStop.time = e.target.value || '16:00'; saveState();
+    const cd = document.getElementById('hs-cd'); if (cd) cd.textContent = getHardStopCountdown();
+  });
+  document.getElementById('anchor-done-btn')?.addEventListener('click', () => {
+    state.anchorHabit.done = !state.anchorHabit.done;
+    if (state.anchorHabit.done) addXP(5, 'Anchor habit done!'); else saveState();
+    render();
+  });
+  document.getElementById('anchor-text')?.addEventListener('change', e => { state.anchorHabit.text = e.target.value.trim() || 'Anchor habit'; saveState(); });
+  document.getElementById('home-quick-add')?.addEventListener('submit', e => {
+    e.preventDefault();
+    const inp = document.getElementById('home-qa-input');
+    const title = inp.value.trim(); if (!title) return;
+    state.tasks.unshift({ id: 't-' + Date.now(), title, priority: 'medium', minutes: 15, energy: 1, done: false, steps: [] });
+    inp.value = ''; saveState(); showToast('Added to Tasks!'); render();
+  });
+  document.querySelectorAll('[data-go-sched]').forEach(b => b.addEventListener('click', () => { state.homeSub = 'schedule'; navigate('home'); }));
+  document.querySelectorAll('[data-nudge-action]').forEach(b => b.addEventListener('click', () => {
+    const act = b.dataset.nudgeAction;
+    if (act === 'add_water') { state.hydration++; state.bodyCheck.water = true; addXP(5, 'Hydration logged'); render(); }
+    else if (act === 'go_meals') { state.mealsSub = 'recipes'; navigate('meals'); }
+    else if (act === 'go_reset') { state.focusSub = 'reset'; navigate('focus'); }
+    else if (act === 'sprint_school') { startFocusPreset(15, 3, 'School Spread Sprint'); state.focusSub = 'focus'; navigate('focus'); }
+    else if (act === 'focus_urgent') { const u = state.tasks.find(t => !t.done && t.priority === 'urgent'); if (u) { startFocusPreset(Math.min(25, u.minutes || 15), 5, u.title); state.focusSub = 'focus'; navigate('focus'); } }
+    else if (act === 'pick_one') openPickForMe();
+    else if (act === 'body_focus') showToast('Check the 5 body basics below.');
+  }));
+  document.querySelectorAll('[data-goto]').forEach(b => b.addEventListener('click', () => navigate(b.dataset.goto)));
+  document.querySelectorAll('[data-quick]').forEach(b => b.addEventListener('click', () => {
+    const q = b.dataset.quick;
+    if (q === 'pick') openPickForMe();
+    if (q === 'stuck') openStuckModal();
+    if (q === 'dump') { state.homeSub = 'dump'; navigate('home'); }
+    if (q === 'reset') { state.focusSub = 'reset'; navigate('focus'); }
+  }));
+  document.querySelectorAll('[data-toggle-task]').forEach(b => b.addEventListener('click', () => {
+    const t = state.tasks.find(x => x.id === b.dataset.toggleTask);
+    if (t && !t.done) {
+      t.done = true; state.momentumXP += 15; saveState(); render();
+      showToast(`+15 XP — Done: "${t.title}"`, () => { t.done = false; state.momentumXP = Math.max(0, state.momentumXP - 15); saveState(); render(); });
+    }
+  }));
+  document.querySelectorAll('[data-focus-task]').forEach(b => b.addEventListener('click', () => {
+    const t = state.tasks.find(x => x.id === b.dataset.focusTask);
+    if (t) { startFocusPreset(Math.min(45, Math.max(5, t.minutes || 15)), 5, t.title); state.focusSub = 'focus'; navigate('focus'); }
+  }));
+  document.getElementById('home-w-plus')?.addEventListener('click', () => { state.hydration = Math.min(20, state.hydration + 1); state.bodyCheck.water = true; addXP(5, 'Hydration logged'); render(); });
+  document.getElementById('home-w-minus')?.addEventListener('click', () => { state.hydration = Math.max(0, state.hydration - 1); if (state.hydration === 0) state.bodyCheck.water = false; saveState(); render(); });
+}
+
+/* -------------------------------- TODAY -------------------------------- */
+function viewToday() {
+  const sub = state.todaySub || 'tasks';
+  return `
+    <div class="space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h2 class="text-2xl font-bold tracking-tight">Today</h2>
+          <p class="text-sm text-muted">Tasks, guided routines, schedule countdowns & brain dump.</p>
+        </div>
+        ${subTabs([['tasks', 'Tasks'], ['routines', 'Routines'], ['schedule', 'Schedule'], ['dump', 'Brain Dump']], sub, 'data-today-sub')}
+      </div>
+      ${sub === 'tasks' ? renderTodayTasks() : sub === 'routines' ? renderTodayRoutines() : sub === 'schedule' ? renderTodaySchedule() : renderTodayDump()}
+    </div>`;
+}
+
+function renderTodayTasks() {
+  const filtered = state.filterByEnergy ? state.tasks.filter(t => t.done || t.energy <= Math.min(3, Math.ceil(state.energy / 1.6))) : state.tasks;
+  const open = filtered.filter(t => !t.done).sort((a, b) => (b.priority === 'urgent' ? 1 : 0) - (a.priority === 'urgent' ? 1 : 0));
+  const done = filtered.filter(t => t.done);
+  return `
+    <section class="card p-4 sm:p-5">
+      <form id="add-task-form" class="flex flex-col sm:flex-row gap-2.5">
+        <input id="new-task-title" type="text" placeholder="Add a small doable task..." class="flex-1 px-3.5 py-2.5 rounded-xl text-sm" required />
+        <div class="flex flex-wrap gap-2">
+          <select id="new-task-prio" class="px-2.5 py-2 rounded-xl text-sm"><option value="urgent">Urgent</option><option value="medium" selected>Normal</option><option value="low">Low</option></select>
+          <select id="new-task-mins" class="px-2.5 py-2 rounded-xl text-sm"><option value="5">5m</option><option value="15" selected>15m</option><option value="25">25m</option><option value="45">45m</option></select>
+          <select id="new-task-energy" class="px-2.5 py-2 rounded-xl text-sm"><option value="1">Low E</option><option value="2" selected>Med E</option><option value="3">High E</option></select>
+          <button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Add</button>
+        </div>
+      </form>
+      <div class="flex flex-wrap items-center justify-between gap-2 mt-3.5 pt-3 border-t border-theme">
+        <label class="inline-flex items-center gap-2 text-xs font-medium text-muted cursor-pointer">
+          <input id="toggle-energy-filter" type="checkbox" ${state.filterByEnergy ? 'checked' : ''} class="rounded" />
+          <span>Filter to match my current energy (${state.energy}/5)</span>
+        </label>
+        <div class="flex items-center gap-3"><button type="button" id="today-pick-one" class="text-xs font-semibold text-accent hover:underline">Pick 1 for me</button><span class="text-xs text-muted">${open.length} open · ${done.length} done</span></div>
+      </div>
+    </section>
+    <div class="space-y-2.5">
+      ${open.length === 0 ? `<div class="card p-6 text-center text-sm text-muted">No open tasks match this filter.</div>` : open.map(t => `
+        <div class="card p-4">
+          <div class="flex items-start gap-3">
+            <button data-task-done="${t.id}" class="mt-0.5 w-5 h-5 rounded-md border-2 border-calm-500/60 shrink-0 hover:bg-calm-500/10" aria-label="Mark done"></button>
+            <div class="flex-1 min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                ${t.priority === 'urgent' ? `<span class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-terra-500/15 text-terra-600">Urgent</span>` : ''}
+                <span class="text-sm font-semibold">${escapeHtml(t.title)}</span>
+              </div>
+              <div class="text-xs text-muted mt-1">~${t.minutes} min · ${t.energy === 1 ? 'Low Energy' : t.energy === 2 ? 'Medium' : 'High Energy'}</div>
+              ${t.steps?.length ? `<div class="mt-2.5 pl-2.5 border-l-2 border-calm-500/25 space-y-1.5">${t.steps.map(s => `<label class="flex items-center gap-2 text-xs cursor-pointer"><input type="checkbox" data-step-task="${t.id}" data-step-id="${s.id}" ${s.done ? 'checked' : ''} class="rounded" /><span class="${s.done ? 'line-through text-muted' : ''}">${escapeHtml(s.text)}</span></label>`).join('')}</div>` : ''}
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button data-task-shrink="${t.id}" title="Break into tiny steps" class="p-2 rounded-lg hover:bg-calm-500/15 text-accent"><i data-lucide="wand-2" class="w-4 h-4"></i></button>
+              <button data-task-focus="${t.id}" title="Focus on this task" class="p-2 rounded-lg hover:bg-sage-500/15 text-sage-600"><i data-lucide="play" class="w-4 h-4"></i></button>
+              <button data-task-del="${t.id}" title="Delete" class="p-2 rounded-lg hover:bg-terra-500/15 text-muted hover:text-terra-500"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+            </div>
+          </div>
+        </div>`).join('')}
+    </div>
+    ${done.length ? `<section class="card p-4"><div class="flex items-center justify-between mb-2"><h3 class="text-xs font-bold uppercase text-muted">Completed (${done.length})</h3><button id="clear-done-tasks" class="text-xs text-muted hover:text-terra-500">Clear</button></div><div class="space-y-2">${done.map(t => `<div class="flex items-center gap-3 text-sm text-muted"><button data-task-done="${t.id}" class="w-5 h-5 rounded-md bg-sage-500 text-white flex items-center justify-center shrink-0"><i data-lucide="check" class="w-3.5 h-3.5"></i></button><span class="line-through flex-1 truncate">${escapeHtml(t.title)}</span></div>`).join('')}</div></section>` : ''}
+  `;
+}
+
+function renderTodayRoutines() {
+  const ar = state.activeRoutine ? state.routines.find(r => r.id === state.activeRoutine.id) : null;
+  return `
+    ${ar ? `<section class="card p-6 border-2 border-calm-500/40">
+      <div class="flex items-center justify-between mb-3"><div><span class="text-xs font-semibold text-accent uppercase">Now Running</span><h3 class="text-lg font-bold">${escapeHtml(ar.name)}</h3></div><button id="stop-routine" class="px-3 py-1.5 rounded-lg text-xs font-semibold surface-muted">Exit</button></div>
+      <div class="progress-bar-track h-2 mb-4"><div class="h-full bg-sage-500 rounded-full" style="width:${Math.round(((state.activeRoutine.stepIdx + 1) / ar.steps.length) * 100)}%"></div></div>
+      <div class="p-5 rounded-2xl surface-muted text-center mb-4"><div class="text-xs text-muted mb-1">Step ${state.activeRoutine.stepIdx + 1} of ${ar.steps.length}</div><div class="text-lg font-bold">${escapeHtml(ar.steps[state.activeRoutine.stepIdx])}</div></div>
+      <div class="flex justify-between"><button id="prev-r-step" class="px-4 py-2 rounded-xl text-sm surface-muted" ${state.activeRoutine.stepIdx === 0 ? 'disabled style="opacity:.4"' : ''}>Back</button><button id="next-r-step" class="px-5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">${state.activeRoutine.stepIdx + 1 === ar.steps.length ? 'Finish (+20 XP)' : 'Next Step'}</button></div>
+    </section>` : ''}
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      ${state.routines.map(r => `<div class="card p-5 flex flex-col"><div class="flex justify-between mb-2"><h3 class="text-base font-bold">${escapeHtml(r.name)}</h3><span class="text-xs px-2 py-0.5 rounded-full surface-muted text-muted">${r.minutes}m</span></div><ul class="space-y-1.5 text-xs text-muted mb-4 flex-1">${r.steps.map((s, i) => `<li class="flex gap-2"><span class="font-semibold text-accent">${i + 1}.</span><span>${escapeHtml(s)}</span></li>`).join('')}</ul><button data-run-routine="${r.id}" class="w-full py-2.5 rounded-xl text-sm font-semibold bg-accent-soft text-accent">Start Guided Run</button></div>`).join('')}
+    </div>`;
+}
+
+function renderTodaySchedule() {
+  const hour = new Date().getHours();
+  const blocks = [
+    { slot: 'Morning', range: '7:00 – 11:00', focus: 'Water, gentle launch, 1 urgent task', active: hour >= 7 && hour < 11 },
+    { slot: 'Midday', range: '11:00 – 15:00', focus: 'Deep work / school sprint + protein lunch', active: hour >= 11 && hour < 15 },
+    { slot: 'Afternoon', range: '15:00 – 19:00', focus: 'Workout / walk + lighter errands', active: hour >= 15 && hour < 19 },
+    { slot: 'Evening', range: '19:00 – 22:30', focus: 'Brain dump, wind-down & rest', active: hour >= 19 || hour < 7 }
+  ];
+  return `
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <section class="card p-5 space-y-3">
+        <h3 class="text-base font-bold">Right Now & Day Blocks</h3>
+        ${blocks.map(b => `<div class="p-3.5 rounded-xl border ${b.active ? 'border-calm-500 bg-accent-soft' : 'border-theme surface-muted'}"><div class="flex justify-between text-xs font-semibold"><span>${b.slot} ${b.active ? '· Now' : ''}</span><span class="text-muted">${b.range}</span></div><div class="text-sm mt-1">${b.focus}</div></div>`).join('')}
+      </section>
+      <section class="card p-5">
+        <h3 class="text-base font-bold mb-3">Countdowns</h3>
+        <form id="add-cd-form" class="flex gap-2 mb-3">
+          <input id="cd-title" type="text" placeholder="Event or deadline..." class="flex-1 px-3 py-2 rounded-xl text-sm" required />
+          <input id="cd-days" type="number" min="0" value="3" class="w-20 px-2.5 py-2 rounded-xl text-sm" />
+          <button type="submit" class="px-3.5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Add</button>
+        </form>
+        <div class="space-y-2">
+          ${state.countdowns.map(c => `<div class="flex items-center justify-between p-3 rounded-xl surface-muted"><span class="text-sm font-medium">${escapeHtml(c.title)}</span><div class="flex items-center gap-2"><span class="text-xs font-bold text-accent">${c.daysLeft === 0 ? 'Today!' : `${c.daysLeft}d left`}</span><button data-del-cd="${c.id}" class="text-muted hover:text-terra-500"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div></div>`).join('')}
+        </div>
+      </section>
+      <section class="card p-5 lg:col-span-2">
+        <h3 class="text-base font-bold mb-1">Leave-Time Backward Planner</h3>
+        <p class="text-xs text-muted mb-3">Beats time blindness by working backward from when you need to arrive.</p>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+          <div><label class="block text-[11px] font-semibold text-muted mb-1">Arrive by</label><input id="lp-arrive" type="time" value="${state.leavePlanner.arriveAt}" class="w-full px-2.5 py-2 rounded-xl text-sm" /></div>
+          <div><label class="block text-[11px] font-semibold text-muted mb-1">Commute (m)</label><input id="lp-commute" type="number" min="0" value="${state.leavePlanner.commuteMins}" class="w-full px-2.5 py-2 rounded-xl text-sm" /></div>
+          <div><label class="block text-[11px] font-semibold text-muted mb-1">Get Ready (m)</label><input id="lp-prep" type="number" min="0" value="${state.leavePlanner.prepMins}" class="w-full px-2.5 py-2 rounded-xl text-sm" /></div>
+          <div><label class="block text-[11px] font-semibold text-muted mb-1">Buffer (m)</label><input id="lp-buffer" type="number" min="0" value="${state.leavePlanner.bufferMins}" class="w-full px-2.5 py-2 rounded-xl text-sm" /></div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="p-3.5 rounded-xl bg-accent-soft"><div class="text-[11px] font-semibold uppercase text-accent">Start Getting Ready</div><div id="lp-out-prep" class="text-xl font-bold mt-0.5">${calcLeaveTimes().prep}</div></div>
+          <div class="p-3.5 rounded-xl bg-warm-500/15"><div class="text-[11px] font-semibold uppercase text-warm-600 dark:text-amber-300">Walk Out the Door</div><div id="lp-out-leave" class="text-xl font-bold mt-0.5">${calcLeaveTimes().leave}</div></div>
+        </div>
+      </section>
+    </div>`;
+}
+
+function renderTodaySchool() {
+  const spread = computeStudySpread();
+  return `
+    <section class="card p-5">
+      <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-bold">7-Day Workload Spreader (min/day)</h3><span class="text-xs font-semibold text-accent">Today: ${spread[0].mins} min</span></div>
+      <div class="relative h-52 w-full"><canvas id="study-spread-chart"></canvas></div>
+    </section>
+    <section class="card p-5">
+      <h3 class="text-sm font-bold mb-3">Add Assignment</h3>
+      <form id="add-assign-form" class="grid grid-cols-1 sm:grid-cols-5 gap-2">
+        <input id="assign-title" type="text" placeholder="Assignment title" class="sm:col-span-2 px-3 py-2 rounded-xl text-sm" required />
+        <select id="assign-course" class="px-3 py-2 rounded-xl text-sm">${state.courses.map(c => `<option value="${c.id}">${escapeHtml(c.code)}</option>`).join('')}</select>
+        <input id="assign-days" type="number" min="1" max="30" value="3" class="px-3 py-2 rounded-xl text-sm" title="Days left" />
+        <div class="flex gap-2"><input id="assign-hours" type="number" min="0.5" max="40" step="0.5" value="2" class="w-full px-3 py-2 rounded-xl text-sm" title="Est hrs" /><button type="submit" class="px-3.5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Add</button></div>
+      </form>
+    </section>
+    <div class="space-y-2.5">
+      ${state.assignments.map(a => {
+        const c = state.courses.find(x => x.id === a.courseId) || { code: 'GEN', color: '#3b6e8c' };
+        const perDay = Math.round(Math.max(0, a.estHours * 60 * (1 - a.progress / 100)) / Math.max(1, a.dueDays));
+        return `<div class="card p-4"><div class="flex justify-between items-start mb-2"><div><span class="text-[10px] font-bold px-2 py-0.5 rounded-full text-white" style="background:${c.color}">${escapeHtml(c.code)}</span><span class="text-xs text-muted ml-2">Due in ${a.dueDays}d · ${perDay}m/day</span><h4 class="text-sm font-bold mt-1">${escapeHtml(a.title)}</h4></div><button data-del-assign="${a.id}" class="text-muted hover:text-terra-500"><i data-lucide="trash-2" class="w-4 h-4"></i></button></div><div class="flex items-center gap-3"><input type="range" min="0" max="100" step="5" value="${a.progress}" data-prog-assign="${a.id}" class="flex-1" /><span class="text-xs font-semibold w-10 text-right">${a.progress}%</span></div></div>`;
+      }).join('')}
+    </div>`;
+}
+
+function renderTodayDump() {
+  return `<section class="card p-5 sm:p-6"><h3 class="text-base font-bold mb-1">Brain Dump</h3><p class="text-sm text-muted mb-3">One thought per line — turns chaos into doable tasks instantly.</p><textarea id="brain-dump-text" rows="7" placeholder="- Email professor&#10;- Buy almonds & pecans&#10;- Clear desk" class="w-full p-3.5 rounded-xl text-sm mb-3"></textarea><div class="flex justify-end gap-2"><button id="brain-dump-clear" class="px-4 py-2 rounded-xl text-sm surface-muted">Clear</button><button id="brain-dump-parse" class="px-5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Convert to Tasks</button></div></section>`;
+}
+
+function bindToday() {
+  document.querySelectorAll('[data-today-sub]').forEach(b => b.addEventListener('click', () => { state.todaySub = b.dataset.todaySub; saveState(); render(); }));
+  document.getElementById('add-task-form')?.addEventListener('submit', e => {
+    e.preventDefault();
+    state.tasks.unshift({ id: 't-' + Date.now(), title: document.getElementById('new-task-title').value.trim(), priority: document.getElementById('new-task-prio').value, minutes: Number(document.getElementById('new-task-mins').value), energy: Number(document.getElementById('new-task-energy').value), done: false, steps: [] });
+    saveState(); showToast('Task added.'); render();
+  });
+  document.getElementById('toggle-energy-filter')?.addEventListener('change', e => { state.filterByEnergy = e.target.checked; saveState(); render(); });
+  document.getElementById('today-pick-one')?.addEventListener('click', openPickForMe);
+  document.querySelectorAll('[data-task-done]').forEach(b => b.addEventListener('click', () => { const t = state.tasks.find(x => x.id === b.dataset.taskDone); if (!t) return; t.done = !t.done; if (t.done) addXP(15, `Completed "${t.title}"`); else saveState(); render(); }));
+  document.querySelectorAll('[data-step-id]').forEach(cb => cb.addEventListener('change', () => { const t = state.tasks.find(x => x.id === cb.dataset.stepTask); const s = t?.steps.find(x => x.id === cb.dataset.stepId); if (s) { s.done = cb.checked; if (s.done) addXP(3, 'Micro-step done'); else saveState(); render(); } }));
+  document.querySelectorAll('[data-task-shrink]').forEach(b => b.addEventListener('click', () => {
+    const t = state.tasks.find(x => x.id === b.dataset.taskShrink); if (!t) return;
+    if (t.steps?.length) { showToast('Already broken down.'); return; }
+    t.steps = [{ id: 's-' + Date.now() + '1', text: `Set up materials for "${t.title}" (2m)`, done: false }, { id: 's-' + Date.now() + '2', text: 'Do an ugly first 20% only', done: false }, { id: 's-' + Date.now() + '3', text: 'Save & celebrate starting', done: false }];
+    addXP(5, 'Task shrunk into 3 steps'); render();
+  }));
+  document.querySelectorAll('[data-task-focus]').forEach(b => b.addEventListener('click', () => { const t = state.tasks.find(x => x.id === b.dataset.taskFocus); if (t) { startFocusPreset(Math.min(45, Math.max(5, t.minutes || 15)), 5, t.title); state.focusSub = 'focus'; navigate('focus'); } }));
+  document.querySelectorAll('[data-task-del]').forEach(b => b.addEventListener('click', () => { state.tasks = state.tasks.filter(x => x.id !== b.dataset.taskDel); saveState(); render(); }));
+  document.getElementById('clear-done-tasks')?.addEventListener('click', () => { state.tasks = state.tasks.filter(t => !t.done); saveState(); render(); });
+  document.querySelectorAll('[data-run-routine]').forEach(b => b.addEventListener('click', () => { state.activeRoutine = { id: b.dataset.runRoutine, stepIdx: 0 }; saveState(); render(); }));
+  document.getElementById('stop-routine')?.addEventListener('click', () => { state.activeRoutine = null; saveState(); render(); });
+  document.getElementById('prev-r-step')?.addEventListener('click', () => { if (state.activeRoutine?.stepIdx > 0) { state.activeRoutine.stepIdx--; saveState(); render(); } });
+  document.getElementById('next-r-step')?.addEventListener('click', () => { const r = state.routines.find(x => x.id === state.activeRoutine?.id); if (!r) return; if (state.activeRoutine.stepIdx + 1 >= r.steps.length) { state.activeRoutine = null; addXP(20, `Completed "${r.name}"`); } else { state.activeRoutine.stepIdx++; saveState(); } render(); });
+  document.getElementById('add-cd-form')?.addEventListener('submit', e => { e.preventDefault(); state.countdowns.unshift({ id: 'cd-' + Date.now(), title: document.getElementById('cd-title').value.trim(), daysLeft: Number(document.getElementById('cd-days').value) || 0 }); saveState(); render(); });
+  document.querySelectorAll('[data-del-cd]').forEach(b => b.addEventListener('click', () => { state.countdowns = state.countdowns.filter(x => x.id !== b.dataset.delCd); saveState(); render(); }));
+  ['lp-arrive', 'lp-commute', 'lp-prep', 'lp-buffer'].forEach(id => {
+    document.getElementById(id)?.addEventListener('input', () => {
+      state.leavePlanner.arriveAt = document.getElementById('lp-arrive').value || '14:00';
+      state.leavePlanner.commuteMins = Number(document.getElementById('lp-commute').value) || 0;
+      state.leavePlanner.prepMins = Number(document.getElementById('lp-prep').value) || 0;
+      state.leavePlanner.bufferMins = Number(document.getElementById('lp-buffer').value) || 0;
+      saveState();
+      const lt = calcLeaveTimes();
+      document.getElementById('lp-out-prep').textContent = lt.prep;
+      document.getElementById('lp-out-leave').textContent = lt.leave;
+    });
+  });
+  document.getElementById('brain-dump-clear')?.addEventListener('click', () => document.getElementById('brain-dump-text').value = '');
+  document.getElementById('brain-dump-parse')?.addEventListener('click', () => {
+    const lines = document.getElementById('brain-dump-text').value.split(/\n+/).map(l => l.replace(/^[-*•\d.)\s]+/, '').trim()).filter(Boolean);
+    if (!lines.length) { showToast('Type at least one line.'); return; }
+    lines.reverse().forEach((title, i) => state.tasks.unshift({ id: 't-' + Date.now() + '-' + i, title, minutes: 15, energy: 1, priority: 'medium', done: false, steps: [] }));
+    state.homeSub = 'tasks'; addXP(10, `Captured ${lines.length} tasks`); render();
+  });
+
+}
+
+/* -------------------------------- MEALS -------------------------------- */
+function viewMeals() {
+  const sub = state.mealsSub || 'diary';
+  const totals = getMealsTotals();
+  return `
+    <div class="space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div><h2 class="text-2xl font-bold tracking-tight">Meals & Nutrition</h2><p class="text-sm text-muted">Flexible daily diary, recipes, groceries & preferences — no food bans.</p></div>
+        ${subTabs([['diary', 'Diary'], ['recipes', 'Recipes'], ['groceries', 'Groceries'], ['prefs', 'Goals & Notes']], sub, 'data-meals-sub')}
+      </div>
+      <section class="card p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div><div class="flex justify-between text-xs font-semibold mb-1"><span class="text-muted">Energy</span><span>${totals.cal} / ${state.calorieGoal} kcal</span></div><div class="progress-bar-track h-2.5"><div class="h-full bg-warm-500 rounded-full" style="width:${Math.min(100, Math.round(totals.cal / state.calorieGoal * 100))}%"></div></div></div>
+        <div><div class="flex justify-between text-xs font-semibold mb-1"><span class="text-muted">Protein</span><span>${totals.protein}g / ${state.proteinGoal}g</span></div><div class="progress-bar-track h-2.5"><div class="h-full bg-sage-500 rounded-full" style="width:${Math.min(100, Math.round(totals.protein / state.proteinGoal * 100))}%"></div></div></div>
+      </section>
+      ${sub === 'diary' ? renderMealsDiary() : sub === 'recipes' ? renderMealsRecipes() : sub === 'groceries' ? renderMealsGroceries() : renderMealsPrefs()}
+    </div>`;
+}
+function renderMealsDiary() {
+  return `
+    <section class="card p-5">
+      <h3 class="text-sm font-bold mb-2.5">Quick-Add Foods</h3>
+      <div class="flex flex-wrap gap-2 mb-4">${QUICK_FOODS.map(f => `<button data-qf="${f.id}" class="px-3 py-1.5 rounded-full text-xs font-medium border border-theme surface-muted hover:opacity-80">+ ${escapeHtml(f.name)} <span class="text-muted">(${f.protein}g P)</span></button>`).join('')}</div>
+      <form id="custom-meal-form" class="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-3 border-t border-theme">
+        <input id="meal-name" type="text" placeholder="Custom food..." class="sm:col-span-2 px-3 py-2 rounded-xl text-sm" required />
+        <input id="meal-cal" type="number" placeholder="Calories" class="px-3 py-2 rounded-xl text-sm" min="0" required />
+        <div class="flex gap-2"><input id="meal-pro" type="number" placeholder="Protein g" class="w-full px-3 py-2 rounded-xl text-sm" min="0" /><button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Log</button></div>
+      </form>
+    </section>
+    <section class="card p-5">
+      <h3 class="text-sm font-bold mb-3">Today's Diary (${state.meals.length})</h3>
+      ${state.meals.length === 0 ? `<p class="text-sm text-muted">Nothing logged yet.</p>` : `<div class="divide-y divide-slate-200/70 dark:divide-slate-700/60">${state.meals.map(m => `<div class="py-2.5 flex items-center justify-between text-sm"><div><div class="font-medium">${escapeHtml(m.name)}</div><div class="text-xs text-muted">${m.cat} · ${m.time || ''}</div></div><div class="flex items-center gap-3"><span class="text-xs font-semibold">${m.cal} kcal · ${m.protein}g P</span><button data-del-meal="${m.id}" class="text-muted hover:text-terra-500"><i data-lucide="x" class="w-4 h-4"></i></button></div></div>`).join('')}</div>`}
+    </section>`;
+}
+function renderMealsRecipes() {
+  return `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">${RECIPES.map((r, i) => `
+    <div class="card p-5 flex flex-col">
+      <div class="flex justify-between gap-2 mb-1.5"><h3 class="text-base font-bold">${escapeHtml(r.title)}</h3><span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-warm-500/15 text-warm-600 shrink-0">${r.tag}</span></div>
+      <p class="text-xs text-muted mb-3">${r.cal} kcal · ${r.protein}g P</p>
+      <div class="flex flex-wrap gap-1.5 mb-4 flex-1">${r.ingredients.map(ing => `<span class="text-[11px] px-2 py-0.5 rounded-lg surface-muted">${escapeHtml(ing)}</span>`).join('')}</div>
+      <div class="flex gap-2">
+        <button data-view-rc="${i}" class="px-3 py-2 rounded-xl text-xs font-semibold surface-muted">Steps</button>
+        <button data-log-rc="${i}" class="flex-1 py-2 rounded-xl text-xs font-semibold bg-accent text-white">Log</button>
+        <button data-shop-rc="${i}" class="flex-1 py-2 rounded-xl text-xs font-semibold surface-muted">+ Groceries</button>
+      </div>
+    </div>`).join('')}</div>`;
+}
+function renderMealsGroceries() {
+  return `<section class="card p-5"><form id="add-groc-form" class="flex gap-2 mb-4"><input id="groc-name" type="text" placeholder="Add grocery item..." class="flex-1 px-3 py-2 rounded-xl text-sm" required /><button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Add</button></form><div class="space-y-2">${state.groceries.map(g => `<div class="flex items-center gap-3 p-2.5 rounded-xl surface-muted"><input type="checkbox" data-tg="${g.id}" ${g.done ? 'checked' : ''} class="rounded" /><span class="flex-1 text-sm ${g.done ? 'line-through text-muted' : 'font-medium'}">${escapeHtml(g.name)}</span><span class="text-[11px] text-muted">${escapeHtml(g.aisle)}</span><button data-dg="${g.id}" class="text-muted hover:text-terra-500"><i data-lucide="x" class="w-4 h-4"></i></button></div>`).join('')}</div></section>`;
+}
+function renderMealsPrefs() {
+  return `<section class="card p-5 max-w-lg space-y-4">
+    <h3 class="text-base font-bold">Nutrition Goals & Flexibility</h3>
+    <div><label class="block text-xs font-semibold text-muted mb-1">Daily Calorie Target</label><input id="nut-cal" type="number" value="${state.calorieGoal}" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
+    <div><label class="block text-xs font-semibold text-muted mb-1">Daily Protein Target (g)</label><input id="nut-pro" type="number" value="${state.proteinGoal}" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
+    <div><label class="block text-xs font-semibold text-muted mb-1">Food Notes / Preferences</label><textarea id="nut-notes" rows="2" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.dietaryNotes)}</textarea></div>
+    <button id="save-nut-prefs" class="px-5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Save Targets</button>
+  </section>`;
+}
+function bindMeals() {
+  document.querySelectorAll('[data-meals-sub]').forEach(b => b.addEventListener('click', () => { state.mealsSub = b.dataset.mealsSub; saveState(); render(); }));
+  document.querySelectorAll('[data-qf]').forEach(b => b.addEventListener('click', () => { const f = QUICK_FOODS.find(x => x.id === b.dataset.qf); if (f) { state.meals.unshift({ id: 'm-' + Date.now(), name: f.name, cal: f.cal, protein: f.protein, cat: f.cat, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }); state.bodyCheck.fed = true; addXP(5, `Logged ${f.name}`); render(); } }));
+  document.getElementById('custom-meal-form')?.addEventListener('submit', e => { e.preventDefault(); state.meals.unshift({ id: 'm-' + Date.now(), name: document.getElementById('meal-name').value.trim(), cal: Number(document.getElementById('meal-cal').value) || 0, protein: Number(document.getElementById('meal-pro').value) || 0, cat: 'Custom', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }); state.bodyCheck.fed = true; addXP(5, 'Meal logged'); render(); });
+  document.querySelectorAll('[data-del-meal]').forEach(b => b.addEventListener('click', () => { state.meals = state.meals.filter(x => x.id !== b.dataset.delMeal); saveState(); render(); }));
+  document.querySelectorAll('[data-view-rc]').forEach(b => b.addEventListener('click', () => { const r = RECIPES[Number(b.dataset.viewRc)]; openDetailModal(r.title, `<p class="text-xs text-muted mb-3">${r.cal} kcal · ${r.protein}g protein</p><h4 class="text-xs font-bold uppercase mb-1">Ingredients</h4><ul class="list-disc pl-5 text-sm mb-3 space-y-1">${r.ingredients.map(i => `<li>${escapeHtml(i)}</li>`).join('')}</ul><h4 class="text-xs font-bold uppercase mb-1">Quick Steps</h4><p class="text-sm text-muted">${escapeHtml(r.steps)}</p>`); }));
+  document.querySelectorAll('[data-log-rc]').forEach(b => b.addEventListener('click', () => { const r = RECIPES[Number(b.dataset.logRc)]; state.meals.unshift({ id: 'm-' + Date.now(), name: r.title, cal: r.cal, protein: r.protein, cat: r.tag, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }); state.mealsSub = 'diary'; state.bodyCheck.fed = true; addXP(8, `Logged ${r.title}`); render(); }));
+  document.querySelectorAll('[data-shop-rc]').forEach(b => b.addEventListener('click', () => { const r = RECIPES[Number(b.dataset.shopRc)]; r.ingredients.forEach((ing, i) => { if (!state.groceries.some(g => g.name.toLowerCase() === ing.toLowerCase())) state.groceries.unshift({ id: 'g-' + Date.now() + '-' + i, name: ing, aisle: 'Recipe', done: false }); }); saveState(); showToast('Added ingredients to Groceries.'); }));
+  document.getElementById('add-groc-form')?.addEventListener('submit', e => { e.preventDefault(); state.groceries.unshift({ id: 'g-' + Date.now(), name: document.getElementById('groc-name').value.trim(), aisle: 'General', done: false }); saveState(); render(); });
+  document.querySelectorAll('[data-tg]').forEach(cb => cb.addEventListener('change', () => { const g = state.groceries.find(x => x.id === cb.dataset.tg); if (g) { g.done = cb.checked; saveState(); render(); } }));
+  document.querySelectorAll('[data-dg]').forEach(b => b.addEventListener('click', () => { state.groceries = state.groceries.filter(x => x.id !== b.dataset.dg); saveState(); render(); }));
+  document.getElementById('save-nut-prefs')?.addEventListener('click', () => { state.calorieGoal = Number(document.getElementById('nut-cal').value) || 2000; state.proteinGoal = Number(document.getElementById('nut-pro').value) || 120; state.dietaryNotes = document.getElementById('nut-notes').value.trim(); saveState(); showToast('Nutrition targets saved.'); });
+}
+
+/* -------------------------------- WORKOUT -------------------------------- */
+function viewWorkout() {
+  const sub = state.workoutSub || 'session';
+  return `
+    <div class="space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div><h2 class="text-2xl font-bold tracking-tight">Workouts & Body</h2><p class="text-sm text-muted">Round-robin sessions with visuals, warm-ups, swaps, 6-12-25, stretch, rehab & body progress.</p></div>
+        ${subTabs([['session', 'Session'], ['61225', '6-12-25'], ['stretch', 'Stretch'], ['rehab', 'Rehab'], ['body', 'Body'], ['prefs', 'Prefs']], sub, 'data-wk-sub')}
+      </div>
+      ${sub === 'session' ? renderWkSession() : sub === '61225' ? renderWk61225() : sub === 'stretch' ? renderWkStretch() : sub === 'rehab' ? renderWkRehab() : sub === 'body' ? renderWkBody() : renderWkPrefs()}
+    </div>`;
+}
+
+function renderWkSession() {
+  const totalSets = state.currentWorkout.reduce((s, ex) => s + ensureCheckoffs(ex).length, 0);
+  const doneSets = state.currentWorkout.reduce((s, ex) => s + ensureCheckoffs(ex).filter(Boolean).length, 0);
+  const pct = totalSets ? Math.round((doneSets / totalSets) * 100) : 0;
+  const preset = WORKOUT_PRESETS[state.workoutPreset] || WORKOUT_PRESETS.full_body;
+
+  return `
+    <!-- #1 Inline Rest Timer Bar -->
+    ${state.restTimer.running ? `
+      <div class="card px-4 py-2.5 flex items-center justify-between gap-3 border-l-4 border-l-warm-500">
+        <div class="flex items-center gap-2 text-sm font-semibold">
+          <i data-lucide="timer" class="w-4 h-4 text-warm-500"></i>
+          <span>Rest: <span id="rest-timer-secs" class="tabular-nums text-warm-600 dark:text-amber-300">${state.restTimer.secondsLeft}s</span></span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          ${[45, 60, 90, 120, 180].map(sec => `<button data-rest-set="${sec}" class="px-2 py-1 rounded-lg text-[11px] font-semibold surface-muted">${sec}s</button>`).join('')}
+          <button id="rest-stop" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-terra-500/15 text-terra-600">Skip</button>
+        </div>
+      </div>
+    ` : ''}
+
+    <!-- Pre-Workout Check-In + Switch Entire Workout + MVM -->
+    <section class="card p-4 sm:p-5 space-y-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="text-xs font-semibold text-sage-600 dark:text-emerald-300 uppercase tracking-wider">${escapeHtml(preset.label)} · ${escapeHtml((GYM_PROFILES[state.fitnessPrefs.gymKey || 'home_bodyweight'] || GYM_PROFILES.home_bodyweight).label)}</div>
+          <h3 class="text-base font-bold mt-0.5">${escapeHtml(state.fitnessPrefs.goal)} (${state.currentWorkout.length} exercises)</h3>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button id="btn-mvm" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-warm-500/15 text-warm-600 dark:text-amber-300 hover:opacity-85">5-Min Minimum</button>
+          <button id="restart-wk" class="px-3 py-1.5 rounded-lg text-xs font-semibold surface-muted">Restart</button>
+          <button id="finish-wk" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-sage-500 text-white">Finish</button>
+        </div>
+      </div>
+
+      <!-- Switch Gym + Switch Entire Workout Pickers -->
+      <div class="flex flex-wrap items-center gap-2 pt-3 border-t border-theme">
+        <span class="text-[11px] font-bold uppercase text-muted">Gym:</span>
+        <select id="wk-gym-select" class="px-3 py-1.5 rounded-xl text-xs font-semibold">
+          ${Object.entries(GYM_PROFILES).map(([k, v]) => `<option value="${k}" ${(state.fitnessPrefs.gymKey || 'home_bodyweight') === k ? 'selected' : ''}>${v.label}</option>`).join('')}
+        </select>
+        <span class="text-[11px] font-bold uppercase text-muted ml-1">Workout:</span>
+        <select id="wk-preset-select" class="px-3 py-1.5 rounded-xl text-xs font-semibold">
+          ${Object.entries(WORKOUT_PRESETS).map(([k, v]) => `<option value="${k}" ${state.workoutPreset === k ? 'selected' : ''}>${v.label}</option>`).join('')}
+        </select>
+        <button id="regen-wk" class="px-3 py-1.5 rounded-lg text-xs font-semibold surface-muted flex items-center gap-1"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>Regenerate</button>
+      </div>
+
+      <!-- #4 Mood Check-In -->
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="text-[11px] font-bold uppercase text-muted mr-1">Feeling:</span>
+        ${['Ready', 'Low Battery', 'Stiff', 'Wired'].map(m => `<button data-wk-mood="${m}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border ${state.workoutCheckinMood === m ? 'bg-accent text-white border-transparent' : 'border-theme surface-muted'}">${m}${m === 'Low Battery' ? ' (2 sets)' : ''}</button>`).join('')}
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs text-muted mb-1"><span>${doneSets} of ${totalSets} sets done</span><span>${pct}%</span></div>
+        <div class="progress-bar-track h-2"><div class="h-full bg-sage-500 rounded-full transition-all" style="width:${pct}%"></div></div>
+      </div>
+    </section>
+
+    <!-- Evidence-Based Goal Prescription Banner -->
+    <div class="card px-4 py-3.5 space-y-2 border-l-4 border-l-sage-500">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="text-xs"><strong class="text-sage-600 dark:text-emerald-300 uppercase tracking-wider mr-1.5">${escapeHtml(getGoalSpec().label)}</strong><span class="text-muted">${escapeHtml(getGoalSpec().tip)}</span></div>
+        <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full surface-muted text-muted shrink-0">${getGoalSpec().sets} × ${getGoalSpec().reps} · ${getGoalSpec().restSecs}s rest · ${escapeHtml(getGoalSpec().rir)}</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">
+        <span><strong class="text-slate-700 dark:text-slate-200">Load:</strong> ${escapeHtml(getGoalSpec().load)}</span>
+        <span><strong class="text-slate-700 dark:text-slate-200">Weekly target:</strong> ${escapeHtml(getGoalSpec().weeklySets)}</span>
+        <span><strong class="text-slate-700 dark:text-slate-200">Progression:</strong> ${escapeHtml(getGoalSpec().progression)}</span>
+      </div>
+      <p class="text-[10px] text-muted">Safety: Stop immediately for sharp joint pain, dizziness, or chest pain. Check with a clinician/PT if training around an injury or medical condition.</p>
+    </div>
+
+    <!-- Dynamic Warm-Up Cards matched to today's exact exercises/muscle groups -->
+    <section class="card p-4 sm:p-5">
+      ${(() => {
+        const matchedWarmups = getWarmupsForWorkout(state.currentWorkout);
+        const doneWu = matchedWarmups.filter(w => state.warmupCheckoffs[w.id]).length;
+        return `<div class="flex items-center justify-between mb-3">
+          <h3 class="text-sm font-bold flex items-center gap-2"><i data-lucide="flame" class="w-4 h-4 text-warm-500"></i>RAMP Warm-Up (${matchedWarmups.length} steps matched to today's lifts)</h3>
+          <span class="text-xs text-muted">${doneWu}/${matchedWarmups.length} done</span>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          ${matchedWarmups.map(w => {
+          const done = !!state.warmupCheckoffs[w.id];
+          return `<div class="p-3 rounded-xl border ${done ? 'border-sage-500/50 bg-sage-500/5' : 'border-theme'} flex items-center gap-3 cursor-pointer" data-wu-toggle="${w.id}">
+            ${renderMoveSVG(w.fig)}
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center justify-between gap-2">
+                <div class="text-xs font-bold truncate ${done ? 'line-through text-muted' : ''}"><span class="text-[10px] uppercase tracking-wider text-warm-600 dark:text-amber-300 mr-1">${escapeHtml(w.phase || 'Prep')}:</span>${escapeHtml(w.name)}</div>
+                <span class="text-[10px] font-semibold text-warm-600 shrink-0">${w.time}</span>
+              </div>
+              <p class="text-[11px] text-muted mt-0.5 leading-snug">${escapeHtml(w.desc)}</p>
+            </div>
+          </div>`;
+          }).join('')}
+        </div>`;
+      })()}
+    </section>
+
+    <!-- Main Workout Cards with SVG Visuals, Form Cues, Single Swap & Notes -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+      ${state.currentWorkout.map((ex, i) => {
+        const checks = ensureCheckoffs(ex);
+        const fig = getMoveFigKey(ex);
+        return `<div class="card p-4 ${checks.every(Boolean) ? 'border-sage-500/50 bg-sage-500/5' : ''} space-y-3">
+          <div class="flex items-start gap-3">
+            ${renderMoveSVG(fig)}
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-accent-soft text-accent">${i + 1}. ${ex.group}</span>
+                <button data-swap-ex="${i}" title="Swap this exercise" class="px-2 py-1 rounded-lg text-[11px] font-semibold surface-muted hover:opacity-80 flex items-center gap-1"><i data-lucide="arrow-left-right" class="w-3 h-3"></i>Swap</button>
+              </div>
+              <h4 class="text-sm font-bold mt-1 leading-tight">${escapeHtml(ex.name)}</h4>
+              <p class="text-xs text-muted">${checks.length} sets × ${ex.reps} · ${escapeHtml(getGoalSpec().rir)} · ${ex.equipment}</p>
+            </div>
+          </div>
+          <p class="text-xs text-muted leading-snug bg-slate-100/70 dark:bg-slate-800/60 px-3 py-2 rounded-lg">${escapeHtml(ex.cue || 'Move smoothly with steady breathing.')}</p>
+          <div class="flex gap-2">${checks.map((c, si) => `<button data-ex="${ex.id}" data-set="${si}" class="flex-1 py-2 rounded-lg text-xs font-semibold border transition ${c ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted hover:opacity-85'}">Set ${si + 1}</button>`).join('')}</div>
+          <input data-ex-note="${ex.id}" type="text" value="${escapeHtml(state.exerciseNotes[ex.id] || '')}" placeholder="Log weight / reps (e.g. 15lb × 10)..." class="w-full px-3 py-1.5 rounded-lg text-xs" />
+        </div>`;
+      }).join('')}
+    </div>
+
+    <!-- #8 Recent Workout History -->
+    ${state.workoutHistory.length ? `
+      <section class="card p-4">
+        <h3 class="text-xs font-bold uppercase text-muted mb-2">Recent Completed Workouts</h3>
+        <div class="space-y-1.5">${state.workoutHistory.slice(0, 5).map(wh => `<div class="flex justify-between text-xs p-2 rounded-lg surface-muted"><span class="font-medium">${escapeHtml(wh.title)} (${wh.sets} sets)</span><span class="text-muted">${escapeHtml(wh.date)}</span></div>`).join('')}</div>
+      </section>
+    ` : ''}`;
+}
+
+function renderWk61225() {
+  const eq = state.fitnessPrefs.equipment || 'bodyweight';
+  return `<div class="space-y-4">
+    <div class="card p-4 text-sm text-muted">Interactive <strong class="text-slate-800 dark:text-slate-100">6-12-25 Giant-Set Runner</strong> — click each round as you finish it. Showing moves for <strong>${escapeHtml(eq)}</strong>.</div>
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">${SIX_TWELVE_TWENTYFIVE.map((b, bi) => `
+      <div class="card p-5 space-y-3">
+        <h3 class="text-base font-bold">${b.label}</h3>
+        <div class="space-y-2">${b.exercises.map(e => `<div class="p-2.5 rounded-xl surface-muted"><div class="text-[10px] font-bold text-accent uppercase">${e.phase}</div><div class="text-xs font-semibold mt-0.5">${escapeHtml(e[eq] || e.bodyweight)}</div></div>`).join('')}</div>
+        <div class="pt-2 border-t border-theme">
+          <div class="text-[10px] font-bold uppercase text-muted mb-1.5">Rounds</div>
+          <div class="flex gap-2">${[1, 2, 3].map(r => {
+            const key = `${bi}-${r}`;
+            const done = !!state.sixTwelveChecks[key];
+            return `<button data-612-check="${key}" class="flex-1 py-1.5 rounded-lg text-xs font-semibold border ${done ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted'}">R${r}</button>`;
+          }).join('')}</div>
+        </div>
+      </div>`).join('')}
+    </div></div>`;
+}
+
+function renderWkStretch() {
+  const cur = STRETCH_MOVES[state.stretchIdx] || STRETCH_MOVES[0];
+  const disp = state.stretchSecLeft > 0 ? state.stretchSecLeft : cur.secs;
+  const pct = Math.max(0, Math.round((disp / cur.secs) * 100));
+  return `
+    <section class="card p-6 max-w-xl mx-auto text-center space-y-4">
+      <div class="text-xs font-bold uppercase text-muted">Guided Stretch ${state.stretchIdx + 1} of ${STRETCH_MOVES.length}</div>
+      <div class="flex justify-center">${renderMoveSVG(cur.fig)}</div>
+      <h3 class="text-lg font-bold">${escapeHtml(cur.name)}</h3>
+      <p class="text-sm text-muted">${escapeHtml(cur.desc)}</p>
+      <div id="stretch-timer-disp" class="text-4xl font-bold tabular-nums text-sage-600 dark:text-emerald-300">${disp}s</div>
+      <div class="progress-bar-track h-2.5"><div id="stretch-timer-bar" class="h-full bg-sage-500 rounded-full transition-all" style="width:${pct}%"></div></div>
+      <div class="flex items-center justify-center gap-2 pt-2">
+        <button id="st-prev" class="px-4 py-2 rounded-xl text-xs font-semibold surface-muted">Prev</button>
+        <button id="st-toggle" class="px-6 py-2 rounded-xl text-xs font-semibold bg-sage-500 text-white">${state.stretchRunning ? 'Pause' : 'Start'}</button>
+        <button id="st-next" class="px-4 py-2 rounded-xl text-xs font-semibold surface-muted">Next</button>
+      </div>
+    </section>`;
+}
+
+function renderWkRehab() {
+  const rx = state.rehabExcludes || {};
+  return `<div class="space-y-4">
+    <section class="card p-4 sm:p-5">
+      <h3 class="text-sm font-bold mb-1">Exclude Sensitive Areas</h3>
+      <p class="text-xs text-muted mb-3">Toggle any area to automatically filter risky moves out of generated workouts.</p>
+      <div class="flex flex-wrap gap-2">
+        ${[['achilles', 'Achilles'], ['knee', 'Knee'], ['back', 'Lower Back'], ['shoulder', 'Shoulder']].map(([k, lbl]) => `
+          <button data-rehab-ex="${k}" class="px-3 py-1.5 rounded-full text-xs font-semibold border transition ${rx[k] ? 'bg-terra-500 text-white border-terra-500' : 'border-theme surface-muted'}">${rx[k] ? 'Excluding ' : 'Protect '}${lbl}</button>
+        `).join('')}
+      </div>
+    </section>
+    <div class="space-y-3">${REHAB_ITEMS.map(r => `<div class="card p-4"><h3 class="text-sm font-bold text-terra-600 mb-1">${r.area}</h3><p class="text-xs mb-1"><strong>Safer choices:</strong> <span class="text-muted">${r.safe}</span></p><p class="text-xs"><strong>Be cautious with:</strong> <span class="text-muted">${r.avoid}</span></p></div>`).join('')}</div>
+  </div>`;
+}
+
+function renderWkBody() {
+  const metric = state.bodyMetric || 'weight';
+  return `
+    <section class="card p-5">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-sm font-bold">Body Progress Trend</h3>
+        <div class="flex gap-1">${[['weight', 'Weight (lb)'], ['waist', 'Waist (in)']].map(([k, lbl]) => `<button data-bp-metric="${k}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${metric === k ? 'bg-accent text-white' : 'surface-muted text-muted'}">${lbl}</button>`).join('')}</div>
+      </div>
+      <div class="relative h-56 w-full"><canvas id="body-prog-chart"></canvas></div>
+    </section>
+    <section class="card p-5 space-y-4">
+      <form id="body-log-form" class="flex flex-wrap gap-2">
+        <input id="bp-date" type="text" placeholder="Label (e.g. Wk 4)" class="px-3 py-2 rounded-xl text-sm" required />
+        <input id="bp-weight" type="number" step="0.1" placeholder="Weight (lb)" class="w-32 px-3 py-2 rounded-xl text-sm" required />
+        <input id="bp-waist" type="number" step="0.1" placeholder="Waist (in)" class="w-32 px-3 py-2 rounded-xl text-sm" />
+        <button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Add Entry</button>
+      </form>
+      <div class="space-y-1.5">${state.bodyProgress.map((bp, idx) => `<div class="flex items-center justify-between text-xs p-2.5 rounded-lg surface-muted"><span class="font-semibold">${escapeHtml(bp.date)}</span><div class="flex items-center gap-3"><span>${bp.weight} lb · ${bp.waist || '—'} in</span><button data-del-bp="${idx}" class="text-muted hover:text-terra-500"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div></div>`).join('')}</div>
+    </section>`;
+}
+
+function renderWkPrefs() {
+  const rx = state.rehabExcludes || {};
+  return `<section class="card p-5 max-w-xl space-y-4">
+    <h3 class="text-base font-bold">Fitness Preferences</h3>
+    <div>
+      <label class="block text-xs font-semibold text-muted mb-1">Gym / Equipment Profile</label>
+      <select id="pf-gym-key" class="w-full px-3 py-2.5 rounded-xl text-sm">
+        ${Object.entries(GYM_PROFILES).map(([k, v]) => `<option value="${k}" ${(state.fitnessPrefs.gymKey || 'home_bodyweight') === k ? 'selected' : ''}>${v.label}</option>`).join('')}
+      </select>
+      <p class="text-[11px] text-muted mt-1">${escapeHtml((GYM_PROFILES[state.fitnessPrefs.gymKey || 'home_bodyweight'] || GYM_PROFILES.home_bodyweight).note)}</p>
+    </div>
+    <div>
+      <span class="block text-xs font-semibold text-muted mb-1.5">Available Equipment ${(state.fitnessPrefs.gymKey === 'custom') ? '(click to toggle)' : '(auto-set by gym)'}</span>
+      <div class="flex flex-wrap gap-1.5">
+        ${ALL_EQUIPMENT.map(eqItem => {
+          const active = getActiveEquipmentList(state.fitnessPrefs).includes(eqItem.id);
+          return `<button type="button" data-eq-toggle="${eqItem.id}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${active ? 'bg-accent text-white border-transparent' : 'border-theme surface-muted text-muted'}">${active ? '✓ ' : ''}${eqItem.label}</button>`;
+        }).join('')}
+      </div>
+    </div>
+    <div>
+      <label class="block text-xs font-semibold text-muted mb-1">Body Goal (wires sets, reps, rest & nutrition targets)</label>
+      <select id="pf-goal-key" class="w-full px-3 py-2.5 rounded-xl text-sm">
+        ${Object.entries(BODY_GOALS).map(([k, v]) => `<option value="${k}" ${(state.fitnessPrefs.goalKey || 'gain_weight') === k ? 'selected' : ''}>${v.label} (${v.sets}×${v.reps}, ${v.restSecs}s rest)</option>`).join('')}
+      </select>
+      <p class="text-[11px] text-muted mt-1">${escapeHtml(getGoalSpec().tip)}</p>
+    </div>
+    <label class="inline-flex items-center gap-2 text-xs text-muted cursor-pointer">
+      <input id="pf-sync-nut" type="checkbox" checked class="rounded" />
+      <span>Also sync Fuel & Meals targets to this goal (${getGoalSpec().calTarget} kcal / ${getGoalSpec().proTarget}g P)</span>
+    </label>
+    <div><label class="block text-xs font-semibold text-muted mb-1">Default Exercises per Day</label><select id="pf-cnt" class="w-full px-3 py-2.5 rounded-xl text-sm">${[4, 6, 8].map(n => `<option value="${n}" ${state.fitnessPrefs.exercisesPerDay === n ? 'selected' : ''}>${n} exercises</option>`).join('')}</select></div>
+    <div><span class="block text-xs font-semibold text-muted mb-1.5">Active Rehab Filters</span><div class="flex flex-wrap gap-1.5">${Object.entries(rx).filter(([,v]) => v).map(([k]) => `<span class="text-[11px] px-2.5 py-0.5 rounded-full bg-terra-500/15 text-terra-600 capitalize">${k}</span>`).join('') || `<span class="text-xs text-muted">None active</span>`}</div></div>
+    <button id="save-wk-prefs" class="px-5 py-2.5 rounded-xl text-sm font-semibold bg-accent text-white">Save & Regenerate</button>
+  </section>`;
+}
+
+function bindWorkout() {
+  document.querySelectorAll('[data-wk-sub]').forEach(b => b.addEventListener('click', () => { if (b.dataset.wkSub !== 'stretch') stopStretchTimer(); state.workoutSub = b.dataset.wkSub; saveState(); render(); }));
+  document.querySelectorAll('[data-rest-set]').forEach(b => b.addEventListener('click', () => startRestTimer(Number(b.dataset.restSet))));
+  document.getElementById('rest-stop')?.addEventListener('click', () => { stopRestTimer(); render(); });
+  document.getElementById('btn-mvm')?.addEventListener('click', () => {
+    openDetailModal('5-Min Minimum Viable Movement', `
+      <p class="text-xs text-muted mb-3">On low-energy days, showing up for 5 minutes counts as a full win.</p>
+      <ul class="space-y-2 text-sm mb-4">
+        <li class="p-2.5 rounded-xl surface-muted">1. March in place (60s)</li>
+        <li class="p-2.5 rounded-xl surface-muted">2. Slow shoulder rolls (60s)</li>
+        <li class="p-2.5 rounded-xl surface-muted">3. 10 bodyweight squats or chair stands</li>
+        <li class="p-2.5 rounded-xl surface-muted">4. 10 wall push-ups & 3 deep breaths</li>
+      </ul>
+      <button id="mvm-done" class="w-full py-2.5 rounded-xl text-sm font-semibold bg-sage-500 text-white">Done! Mark Moved (+20 XP)</button>
+    `);
+    document.getElementById('mvm-done')?.addEventListener('click', () => {
+      state.bodyCheck.moved = true; state.workoutLogCount++;
+      state.workoutHistory.unshift({ title: '5-Min Minimum Viable Movement', sets: 4, date: new Date().toLocaleDateString() });
+      closeDetailModal(); addXP(20, 'Minimum Viable Movement logged!'); render();
+    });
+  });
+  document.getElementById('wk-gym-select')?.addEventListener('change', e => {
+    const gk = e.target.value;
+    state.fitnessPrefs.gymKey = gk;
+    state.fitnessPrefs.equipment = (GYM_PROFILES[gk] || GYM_PROFILES.home_bodyweight).mode;
+    if (gk !== 'custom') state.fitnessPrefs.customEquipment = [...getActiveEquipmentList(state.fitnessPrefs)];
+    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
+    state.workoutCheckoffs = {}; state.warmupCheckoffs = {};
+    saveState(); showToast(`Gym set to ${(GYM_PROFILES[gk] || GYM_PROFILES.home_bodyweight).label}`); render();
+  });
+  document.getElementById('pf-gym-key')?.addEventListener('change', e => {
+    const gk = e.target.value;
+    state.fitnessPrefs.gymKey = gk;
+    state.fitnessPrefs.equipment = (GYM_PROFILES[gk] || GYM_PROFILES.home_bodyweight).mode;
+    if (gk !== 'custom') state.fitnessPrefs.customEquipment = [...getActiveEquipmentList(state.fitnessPrefs)];
+    saveState(); render();
+  });
+  document.querySelectorAll('[data-eq-toggle]').forEach(b => b.addEventListener('click', () => {
+    const id = b.dataset.eqToggle;
+    let cur = [...getActiveEquipmentList(state.fitnessPrefs)];
+    if (cur.includes(id)) { if (cur.length > 1) cur = cur.filter(x => x !== id); else { showToast('Keep at least 1 equipment type.'); return; } }
+    else cur.push(id);
+    state.fitnessPrefs.gymKey = 'custom';
+    state.fitnessPrefs.customEquipment = cur;
+    state.fitnessPrefs.equipment = cur.some(x => ['barbell', 'smith', 'machines', 'cables'].includes(x)) ? 'gym' : cur.includes('dumbbells') ? 'dumbbells' : 'bodyweight';
+    saveState(); render();
+  }));
+  document.getElementById('wk-preset-select')?.addEventListener('change', e => {
+    state.workoutPreset = e.target.value;
+    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
+    state.workoutCheckoffs = {}; state.warmupCheckoffs = {};
+    saveState(); showToast(`Switched to ${WORKOUT_PRESETS[state.workoutPreset].label}!`); render();
+  });
+  document.querySelectorAll('[data-wk-mood]').forEach(b => b.addEventListener('click', () => {
+    state.workoutCheckinMood = b.dataset.wkMood;
+    state.workoutCheckoffs = {};
+    saveState(); render();
+  }));
+  document.querySelectorAll('[data-wu-toggle]').forEach(el => el.addEventListener('click', () => {
+    const id = el.dataset.wuToggle;
+    state.warmupCheckoffs[id] = !state.warmupCheckoffs[id];
+    saveState(); render();
+  }));
+  document.querySelectorAll('[data-swap-ex]').forEach(b => b.addEventListener('click', () => {
+    const idx = Number(b.dataset.swapEx);
+    const cur = state.currentWorkout[idx]; if (!cur) return;
+    const pool = getAllowedPool(state.fitnessPrefs).filter(ex => ex.group === cur.group && !state.currentWorkout.some(c => c.id === ex.id));
+    if (!pool.length) { showToast(`No other ${cur.group} move matches your equipment/rehab filters.`); return; }
+    const replacement = pool[Math.floor(Math.random() * pool.length)];
+    const gSpec = getGoalSpec();
+    state.currentWorkout[idx] = { ...replacement, sets: gSpec.sets, reps: gSpec.reps };
+    delete state.workoutCheckoffs[cur.id];
+    saveState(); showToast(`Swapped to ${replacement.name}`); render();
+  }));
+  document.querySelectorAll('[data-ex]').forEach(b => b.addEventListener('click', () => {
+    const ex = state.currentWorkout.find(x => x.id === b.dataset.ex); if (!ex) return;
+    const c = ensureCheckoffs(ex), si = Number(b.dataset.set); c[si] = !c[si];
+    if (c[si]) { addXP(4, `${ex.name} set ${si + 1}`); startRestTimer(getGoalSpec().restSecs || 60); }
+    else { saveState(); render(); }
+  }));
+  document.querySelectorAll('[data-ex-note]').forEach(inp => inp.addEventListener('change', () => {
+    state.exerciseNotes[inp.dataset.exNote] = inp.value.trim(); saveState();
+  }));
+  document.getElementById('restart-wk')?.addEventListener('click', () => { state.workoutCheckoffs = {}; state.warmupCheckoffs = {}; stopRestTimer(); saveState(); showToast('Workout restarted.'); render(); });
+  document.getElementById('regen-wk')?.addEventListener('click', () => { state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset); state.workoutCheckoffs = {}; state.warmupCheckoffs = {}; saveState(); showToast('Fresh round-robin plan generated.'); render(); });
+  document.getElementById('finish-wk')?.addEventListener('click', () => {
+    const setsDone = state.currentWorkout.reduce((s, ex) => s + ensureCheckoffs(ex).filter(Boolean).length, 0);
+    state.workoutLogCount++; state.bodyCheck.moved = true;
+    state.workoutHistory.unshift({ title: WORKOUT_PRESETS[state.workoutPreset]?.label || 'Workout', sets: setsDone, date: new Date().toLocaleDateString() });
+    state.workoutCheckoffs = {}; state.warmupCheckoffs = {}; stopRestTimer();
+    addXP(40, 'Workout finished & synced to Home!'); render();
+  });
+  document.querySelectorAll('[data-612-check]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset['612Check'];
+    state.sixTwelveChecks[k] = !state.sixTwelveChecks[k];
+    if (state.sixTwelveChecks[k]) { addXP(8, 'Giant-set round done!'); startRestTimer(90); } else { saveState(); render(); }
+  }));
+  document.getElementById('st-prev')?.addEventListener('click', () => { stopStretchTimer(); state.stretchIdx = Math.max(0, state.stretchIdx - 1); state.stretchSecLeft = STRETCH_MOVES[state.stretchIdx].secs; render(); });
+  document.getElementById('st-next')?.addEventListener('click', () => { stopStretchTimer(); state.stretchIdx = (state.stretchIdx + 1) % STRETCH_MOVES.length; state.stretchSecLeft = STRETCH_MOVES[state.stretchIdx].secs; render(); });
+  document.getElementById('st-toggle')?.addEventListener('click', () => { if (state.stretchRunning) { stopStretchTimer(); render(); } else { startStretchTimer(); document.getElementById('st-toggle').textContent = 'Pause'; } });
+  document.querySelectorAll('[data-rehab-ex]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.rehabEx;
+    state.rehabExcludes[k] = !state.rehabExcludes[k];
+    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
+    state.workoutCheckoffs = {};
+    saveState(); showToast(`Rehab filter updated — workout adjusted.`); render();
+  }));
+  document.querySelectorAll('[data-bp-metric]').forEach(b => b.addEventListener('click', () => { state.bodyMetric = b.dataset.bpMetric; saveState(); render(); }));
+  document.querySelectorAll('[data-del-bp]').forEach(b => b.addEventListener('click', () => { state.bodyProgress.splice(Number(b.dataset.delBp), 1); saveState(); render(); }));
+  document.getElementById('save-wk-prefs')?.addEventListener('click', () => {
+    const selGym = document.getElementById('pf-gym-key')?.value || state.fitnessPrefs.gymKey || 'home_bodyweight';
+    state.fitnessPrefs.gymKey = selGym;
+    state.fitnessPrefs.equipment = (GYM_PROFILES[selGym] || GYM_PROFILES.home_bodyweight).mode;
+    const gk = document.getElementById('pf-goal-key')?.value || 'gain_weight';
+    state.fitnessPrefs.goalKey = gk;
+    state.fitnessPrefs.goal = (BODY_GOALS[gk] || BODY_GOALS.gain_weight).label;
+    state.fitnessPrefs.exercisesPerDay = Number(document.getElementById('pf-cnt').value) || 6;
+    if (document.getElementById('pf-sync-nut')?.checked) {
+      state.calorieGoal = BODY_GOALS[gk].calTarget;
+      state.proteinGoal = BODY_GOALS[gk].proTarget;
+    }
+    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset); state.workoutCheckoffs = {}; state.workoutSub = 'session';
+    saveState(); showToast('Workout updated for your equipment.'); render();
+  });
+  const bc = document.getElementById('body-prog-chart');
+  if (bc && window.Chart) {
+    const metric = state.bodyMetric || 'weight';
+    charts.body = new Chart(bc.getContext('2d'), {
+      type: 'line',
+      data: { labels: state.bodyProgress.map(x => x.date), datasets: [{ label: metric === 'weight' ? 'Weight (lb)' : 'Waist (in)', data: state.bodyProgress.map(x => x[metric] || null), borderColor: metric === 'weight' ? '#3b6e8c' : '#4d8b7a', backgroundColor: metric === 'weight' ? 'rgba(59,110,140,0.12)' : 'rgba(77,139,122,0.12)', tension: 0.3, fill: true }] },
+      options: { responsive: true, maintainAspectRatio: false }
+    });
+  }
+  document.getElementById('body-log-form')?.addEventListener('submit', e => {
+    e.preventDefault();
+    state.bodyProgress.push({ date: document.getElementById('bp-date').value.trim(), weight: Number(document.getElementById('bp-weight').value), waist: Number(document.getElementById('bp-waist').value) || 0 });
+    addXP(10, 'Body check-in logged'); render();
+  });
+}
+
+/* -------------------------------- SCHOOL -------------------------------- */
+function viewSchool() {
+  return `
+    <div class="space-y-5">
+      <div>
+        <h2 class="text-2xl font-bold tracking-tight">School & Workload Spreader</h2>
+        <p class="text-sm text-muted">Splits upcoming assignments evenly across days so nothing piles up.</p>
+      </div>
+      ${renderTodaySchool()}
+    </div>`;
+}
+function bindSchool() {
+
+}
+
+let breathInterval = null, breathRunning = false, breathPhaseIdx = 0, breathSecLeft = 0, breathCycles = 0;
+const BREATH_PATTERNS = {
+  box: { label: 'Box (4-4-4-4)', steps: [['Inhale', 4, 1.18], ['Hold', 4, 1.18], ['Exhale', 4, 0.86], ['Hold', 4, 0.86]] },
+  '478': { label: '4-7-8 Calm', steps: [['Inhale', 4, 1.18], ['Hold', 7, 1.18], ['Exhale', 8, 0.86]] },
+  sigh: { label: 'Physiological Sigh', steps: [['Inhale', 2, 1.10], ['Top-up Inhale', 1, 1.22], ['Long Exhale', 5, 0.84]] }
+};
+const WB_PROMPTS = [
+  'What worked today, even if tiny? What drained energy?',
+  'What task am I avoiding right now, and what makes it feel heavy?',
+  'What is one thing I can drop or postpone without guilt today?',
+  'How does my body feel right now (jaw, shoulders, hunger, thirst)?'
+];
+function stopBreathing() {
+  breathRunning = false;
+  if (breathInterval) { clearInterval(breathInterval); breathInterval = null; }
+}
+function startBreathing() {
+  stopBreathing();
+  const pat = BREATH_PATTERNS[state.breathPattern] || BREATH_PATTERNS.box;
+  breathRunning = true; breathPhaseIdx = 0; breathSecLeft = pat.steps[0][1];
+  updateBreathUI();
+  breathInterval = setInterval(() => {
+    if (!breathRunning) return;
+    breathSecLeft--;
+    if (breathSecLeft <= 0) {
+      breathPhaseIdx++;
+      if (breathPhaseIdx >= pat.steps.length) { breathPhaseIdx = 0; breathCycles++; }
+      breathSecLeft = pat.steps[breathPhaseIdx][1];
+    }
+    updateBreathUI();
+  }, 1000);
+}
+function updateBreathUI() {
+  const pat = BREATH_PATTERNS[state.breathPattern] || BREATH_PATTERNS.box;
+  const step = pat.steps[breathPhaseIdx] || pat.steps[0];
+  const lbl = document.getElementById('breath-phase-label');
+  const cnt = document.getElementById('breath-sec');
+  const cyc = document.getElementById('breath-cycles');
+  const orb = document.getElementById('breath-orb');
+  if (lbl) lbl.textContent = breathRunning ? step[0] : 'Ready';
+  if (cnt) cnt.textContent = breathRunning ? `${breathSecLeft}s` : '';
+  if (cyc) cyc.textContent = `${breathCycles} cycle${breathCycles === 1 ? '' : 's'}`;
+  if (orb) orb.style.transform = breathRunning ? `scale(${step[2]})` : 'scale(0.95)';
+}
+
+/* -------------------------------- FOCUS -------------------------------- */
+function viewFocus() {
+  const sub = state.focusSub || 'focus';
+  // #4 Zen Mode hides outer navigation
+  const aside = document.querySelector('aside');
+  const mobNav = document.querySelector('nav[aria-label="Mobile navigation"]');
+  const mobHdr = document.getElementById('mobile-header');
+  const mainWrap = aside?.nextElementSibling;
+  if (state.zenMode && state.activeTab === 'focus') {
+    aside?.classList.add('md:hidden');
+    mobNav?.classList.add('hidden');
+    mobHdr?.classList.add('hidden');
+    if (mainWrap) mainWrap.classList.remove('md:pl-60', 'lg:pl-64');
+  } else {
+    aside?.classList.remove('md:hidden');
+    mobNav?.classList.remove('hidden');
+    mobHdr?.classList.remove('hidden');
+    if (mainWrap) mainWrap.classList.add('md:pl-60', 'lg:pl-64');
+  }
+
+  if (state.zenMode && sub === 'focus') {
+    return `<div class="min-h-[82vh] flex flex-col items-center justify-center max-w-xl mx-auto">${renderWelFocus(true)}</div>`;
+  }
+
+  return `
+    <div class="space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div><h2 class="text-2xl font-bold tracking-tight">Focus & Calm</h2><p class="text-sm text-muted">Timer, body doubling, soundscapes, breathing, RSD reset, workbook & action cards.</p></div>
+        ${subTabs([['focus', 'Focus Timer'], ['reset', 'Breathe & RSD'], ['workbook', 'Workbook'], ['learn', 'Action Cards'], ['cycle', 'Cycle']], sub, 'data-foc-sub')}
+      </div>
+      ${sub === 'focus' ? renderWelFocus(false) : sub === 'reset' ? renderWelReset() : sub === 'workbook' ? renderWelWorkbook() : sub === 'learn' ? renderWelLearn() : renderWelCycle()}
+    </div>`;
+}
+
+function renderWelFocus(zen = false) {
+  const total = (state.timer.mode === 'work' ? state.timer.workMins : state.timer.breakMins) * 60;
+  const circ = 2 * Math.PI * 88;
+  const offset = circ * (1 - (total > 0 ? state.timer.secondsLeft / total : 0));
+  const openTasks = state.tasks.filter(t => !t.done);
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const todaySprints = state.focusHistory.filter(h => (h.date || '').slice(0, 10) === todayKey);
+  const todayMins = todaySprints.reduce((a, b) => a + (Number(b.minutes) || 0), 0);
+  const volPct = Math.round((typeof state.timer.volume === 'number' ? state.timer.volume : 0.16) * 100);
+
+  if (zen) {
+    return `
+      <div class="w-full card p-6 sm:p-8 flex flex-col items-center text-center space-y-4">
+        <div class="w-full flex justify-between items-center">
+          <span class="text-xs font-bold uppercase tracking-wider text-accent">Zen Mode</span>
+          <button id="toggle-zen" class="px-3 py-1.5 rounded-lg text-xs font-semibold surface-muted flex items-center gap-1"><i data-lucide="minimize-2" class="w-3.5 h-3.5"></i>Exit Zen</button>
+        </div>
+        <div class="text-sm font-semibold">${escapeHtml(state.timer.label)}</div>
+        ${state.timer.intention ? `<div class="text-xs text-muted italic">"${escapeHtml(state.timer.intention)}"</div>` : ''}
+        <div class="relative w-56 h-56 flex items-center justify-center">
+          <svg class="w-56 h-56 -rotate-90" viewBox="0 0 200 200"><circle cx="100" cy="100" r="88" fill="none" stroke="currentColor" stroke-width="10" class="text-slate-200 dark:text-slate-700" /><circle id="timer-progress-ring" cx="100" cy="100" r="88" fill="none" stroke="${state.timer.mode === 'work' ? '#3b6e8c' : '#4d8b7a'}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${offset}" style="transition: stroke-dashoffset 0.5s linear;" /></svg>
+          <div class="absolute inset-0 flex flex-col items-center justify-center"><div id="timer-display" class="text-5xl font-bold tabular-nums">${formatTime(state.timer.secondsLeft)}</div><div class="text-xs text-muted mt-1">${state.timer.mode === 'work' ? 'Focus Sprint' : 'Gentle Break'}</div></div>
+        </div>
+        <div class="flex items-center gap-3">
+          <button id="t-reset" class="p-3 rounded-xl surface-muted"><i data-lucide="rotate-ccw" class="w-5 h-5"></i></button>
+          <button id="t-toggle" class="px-8 py-3 rounded-xl text-sm font-semibold bg-accent text-white flex items-center gap-2"><i data-lucide="${state.timer.running ? 'pause' : 'play'}" class="w-4 h-4"></i><span>${state.timer.running ? 'Pause' : 'Start'}</span></button>
+          <button id="t-skip" class="p-3 rounded-xl surface-muted"><i data-lucide="skip-forward" class="w-5 h-5"></i></button>
+        </div>
+        <div class="flex flex-wrap justify-center gap-2 pt-2">
+          ${[['off', 'Mute'], ['brown', 'Brown'], ['pink', 'Pink'], ['rain', 'Rain']].map(([id, lbl]) => `<button data-noise="${id}" class="px-3 py-1 rounded-full text-xs font-semibold border ${state.timer.noise === id ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted'}">${lbl}</button>`).join('')}
+        </div>
+      </div>`;
+  }
+
+  return `
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <!-- Main Timer Card -->
+      <section class="card p-5 sm:p-6 lg:col-span-2 flex flex-col items-center text-center">
+        <div class="w-full flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div class="flex flex-wrap gap-1.5">${[[5, 1, 'Just Start'], [15, 3, '15/3'], [25, 5, '25/5'], [45, 10, '45/10']].map(([w, b, lbl]) => `<button data-preset="${w},${b},${lbl}" class="px-3 py-1.5 rounded-full text-xs font-semibold border ${state.timer.workMins === w ? 'bg-accent text-white border-transparent' : 'border-theme surface-muted'}">${lbl}</button>`).join('')}</div>
+          <button id="toggle-zen" class="px-3 py-1.5 rounded-lg text-xs font-semibold surface-muted hover:opacity-80 flex items-center gap-1"><i data-lucide="maximize-2" class="w-3.5 h-3.5"></i>Zen Mode</button>
+        </div>
+
+        <!-- #1 Task Picker + 1-line Intention -->
+        <div class="w-full grid grid-cols-1 sm:grid-cols-2 gap-2 mb-4 text-left">
+          <select id="focus-task-select" class="px-3 py-2 rounded-xl text-xs font-medium">
+            <option value="">Focus freely (no linked task)</option>
+            ${openTasks.map(t => `<option value="${t.id}" ${state.timer.boundTaskId === t.id ? 'selected' : ''}>${escapeHtml(t.title)} (~${t.minutes}m)</option>`).join('')}
+          </select>
+          <input id="focus-intention" type="text" value="${escapeHtml(state.timer.intention || '')}" placeholder="Tiny first move (e.g. write 3 bullets)..." class="px-3 py-2 rounded-xl text-xs" />
+        </div>
+
+        <div class="text-xs font-semibold uppercase text-muted mb-0.5">${state.timer.mode === 'work' ? 'Focus Sprint' : 'Gentle Break'}</div>
+        <div class="text-sm font-semibold mb-3 truncate max-w-md">${escapeHtml(state.timer.label)}</div>
+
+        <div class="relative w-52 h-52 flex items-center justify-center mb-4">
+          <svg class="w-52 h-52 -rotate-90" viewBox="0 0 200 200"><circle cx="100" cy="100" r="88" fill="none" stroke="currentColor" stroke-width="10" class="text-slate-200 dark:text-slate-700" /><circle id="timer-progress-ring" cx="100" cy="100" r="88" fill="none" stroke="${state.timer.mode === 'work' ? '#3b6e8c' : '#4d8b7a'}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${offset}" style="transition: stroke-dashoffset 0.5s linear;" /></svg>
+          <div class="absolute inset-0 flex flex-col items-center justify-center"><div id="timer-display" class="text-4xl font-bold tabular-nums">${formatTime(state.timer.secondsLeft)}</div><div class="text-xs text-muted mt-1">${state.timer.running ? 'Running' : 'Ready'}</div></div>
+        </div>
+
+        <div class="flex items-center gap-3 mb-4">
+          <button id="t-reset" class="p-3 rounded-xl surface-muted" title="Reset"><i data-lucide="rotate-ccw" class="w-5 h-5"></i></button>
+          <button id="t-toggle" class="px-8 py-3 rounded-xl text-sm font-semibold bg-accent text-white flex items-center gap-2"><i data-lucide="${state.timer.running ? 'pause' : 'play'}" class="w-4 h-4"></i><span>${state.timer.running ? 'Pause' : 'Start Focus'}</span></button>
+          <button id="t-skip" class="p-3 rounded-xl surface-muted" title="Switch work/break"><i data-lucide="skip-forward" class="w-5 h-5"></i></button>
+        </div>
+
+        <!-- #2 Custom Duration + Auto-Break -->
+        <div class="w-full pt-3 border-t border-theme flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex items-center gap-1.5">
+            <span class="text-muted">Custom:</span>
+            <input id="custom-mins" type="number" min="1" max="120" value="${state.timer.workMins}" class="w-16 px-2 py-1 rounded-lg text-xs" />
+            <span class="text-muted">m</span>
+            <button id="apply-custom-mins" class="px-2.5 py-1 rounded-lg font-semibold surface-muted hover:opacity-80">Set</button>
+          </div>
+          <label class="inline-flex items-center gap-1.5 text-muted cursor-pointer">
+            <input id="toggle-auto-break" type="checkbox" ${state.timer.autoBreak ? 'checked' : ''} class="rounded" />
+            <span>Auto-start break</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- Right Column: Soundscapes + Body Doubling + Parking Lot + Sprint Stats -->
+      <section class="space-y-4">
+        <!-- #9 Soundscapes + Pink Noise + Volume + Chime Preview -->
+        <div class="card p-4">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="text-sm font-bold">Ambient Sound</h3>
+            <button id="test-chime" class="text-[11px] font-semibold text-accent hover:underline">Test chime</button>
+          </div>
+          <div class="grid grid-cols-4 gap-1.5 mb-3">
+            ${[['off', 'Off'], ['brown', 'Brown'], ['pink', 'Pink'], ['rain', 'Rain']].map(([id, lbl]) => `<button data-noise="${id}" class="py-2 rounded-xl text-xs font-semibold border transition ${state.timer.noise === id ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted'}">${lbl}</button>`).join('')}
+          </div>
+          <div class="flex items-center gap-2 text-xs text-muted">
+            <i data-lucide="volume-2" class="w-3.5 h-3.5 shrink-0"></i>
+            <input id="noise-vol" type="range" min="2" max="35" value="${volPct}" class="flex-1" />
+            <span id="noise-vol-lbl" class="w-8 text-right tabular-nums">${volPct}%</span>
+          </div>
+        </div>
+
+        <!-- #5 Virtual Body-Doubling Card -->
+        <div class="card p-4 border-l-4 border-l-sage-500">
+          <div class="text-[10px] font-bold uppercase tracking-wider text-sage-600 dark:text-emerald-300 mb-0.5">Body Double Companion</div>
+          <p class="text-xs text-muted leading-relaxed">
+            ${state.timer.running
+              ? `I'm right here with you. Focus only on ${state.timer.intention ? `"${escapeHtml(state.timer.intention)}"` : 'your next tiny step'}. I'll nudge gently halfway.`
+              : `Pick one task, type your tiniest first move above, and press Start. You don't have to finish it—just begin.`}
+          </p>
+        </div>
+
+        <!-- #3 Hyperfocus Parking Lot -->
+        <div class="card p-4 space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold">Parking Lot</h3>
+            <span class="text-[10px] text-muted">Drop distractions here</span>
+          </div>
+          <textarea id="parking-lot" rows="3" placeholder="Stray thoughts go here instead of breaking focus..." class="w-full p-2.5 rounded-xl text-xs resize-none">${escapeHtml(state.parkingLot || '')}</textarea>
+          <div class="flex gap-2">
+            <button id="pl-send" class="flex-1 py-1.5 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent">Send to Tasks</button>
+            <button id="pl-clear" class="px-3 py-1.5 rounded-lg text-[11px] font-semibold surface-muted">Clear</button>
+          </div>
+        </div>
+
+        <!-- #10 Sprint Stats + History -->
+        <div class="card p-4">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="text-sm font-bold">Today: ${todayMins}m (${todaySprints.length})</h3>
+            ${state.focusHistory.length ? `<button id="clear-sprints" class="text-[11px] text-muted hover:text-terra-500">Clear</button>` : ''}
+          </div>
+          <div class="space-y-1.5 max-h-36 overflow-y-auto">
+            ${state.focusHistory.length === 0 ? `<p class="text-xs text-muted">No sprints yet.</p>` : state.focusHistory.slice(0, 6).map(h => `<div class="flex justify-between text-xs p-2 rounded-lg surface-muted"><span class="truncate pr-2">${escapeHtml(h.label)}</span><span class="font-semibold text-accent">${h.minutes}m</span></div>`).join('')}
+          </div>
+        </div>
+      </section>
+    </div>`;
+}
+
+function renderWelReset() {
+  const pat = BREATH_PATTERNS[state.breathPattern] || BREATH_PATTERNS.box;
+  return `<div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+    <section class="card p-5 lg:col-span-2">
+      <h3 class="text-sm font-bold mb-2">Quick Sensory Reset Checklist</h3>
+      <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+        ${[['noise', 'Quiet / Brown Noise'], ['light', 'Dim Screen / Lights'], ['temp', 'Fix Temp / Clothes'], ['hunger', 'Sip Water / Snack'], ['move', 'Shake Out / Stretch']].map(([k, lbl]) => `
+          <button data-sensory="${k}" class="py-2 px-2 rounded-xl text-xs font-semibold border transition ${state.sensoryChecks[k] ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted hover:opacity-85'}">${lbl}</button>
+        `).join('')}
+      </div>
+    </section>
+    <!-- #6 Guided Breathing Pattern Picker -->
+    <section class="card p-6 flex flex-col items-center text-center">
+      <div class="flex flex-wrap justify-center gap-1.5 mb-3">
+        ${Object.entries(BREATH_PATTERNS).map(([k, v]) => `<button data-breath-pat="${k}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border ${state.breathPattern === k ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted'}">${v.label}</button>`).join('')}
+      </div>
+      <div class="w-44 h-44 flex items-center justify-center my-2">
+        <div id="breath-orb" class="w-32 h-32 rounded-full bg-sage-500/25 border-2 border-sage-500/60 flex flex-col items-center justify-center transition-transform duration-1000 ease-in-out" style="transform: scale(0.95);">
+          <span id="breath-phase-label" class="text-xs font-bold text-sage-600 dark:text-emerald-300">Ready</span>
+          <span id="breath-sec" class="text-lg font-bold tabular-nums text-sage-600 dark:text-emerald-300"></span>
+        </div>
+      </div>
+      <div class="flex items-center gap-3 mt-2">
+        <button id="breath-toggle" class="px-5 py-2 rounded-xl text-xs font-semibold bg-sage-500 text-white">${breathRunning ? 'Stop' : 'Start Guided'}</button>
+        <span id="breath-cycles" class="text-xs text-muted">${breathCycles} cycle${breathCycles === 1 ? '' : 's'}</span>
+      </div>
+      <p class="text-[11px] text-muted mt-3">${pat.steps.map(st => `${st[0]} ${st[1]}s`).join(' · ')}</p>
+    </section>
+    <section class="card p-6 space-y-3"><h3 class="text-base font-bold">RSD / Emotional Reset</h3><input id="rsd-f" type="text" value="${escapeHtml(state.rsdState.feeling)}" placeholder="1. What are you feeling?" class="w-full px-3 py-2 rounded-xl text-sm" /><textarea id="rsd-t" rows="2" placeholder="2. What story is your brain telling?" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.rsdState.thought)}</textarea><textarea id="rsd-r" rows="2" placeholder="3. A kinder, grounded possibility" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.rsdState.reframe)}</textarea><button id="rsd-save" class="w-full py-2.5 rounded-xl text-sm font-semibold bg-plum-500 text-white">Save Reset to History (+15 XP)</button></section>
+  </div>`;
+}
+
+function renderWelLearn() {
+  return `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">${LEARN_MODULES.map(m => `
+    <div class="card p-5 flex flex-col">
+      <span class="self-start text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-accent-soft text-accent">${m.tag}</span>
+      <h3 class="text-base font-bold mt-2 mb-1.5">${escapeHtml(m.title)}</h3>
+      <p class="text-sm text-muted leading-relaxed mb-3 flex-1">${escapeHtml(m.summary)}</p>
+      <div class="p-3 rounded-xl surface-muted mb-3">
+        <div class="text-[11px] font-semibold uppercase text-muted mb-0.5">Try this (${m.mins}m)</div>
+        <div class="text-xs font-medium">${escapeHtml(m.microAction)}</div>
+      </div>
+      <button data-add-learn-task="${m.id}" class="w-full py-2 rounded-xl text-xs font-semibold bg-accent text-white">+ Add Micro-Action to Tasks</button>
+    </div>`).join('')}</div>`;
+}
+
+function renderWelWorkbook() {
+  const prompt = WB_PROMPTS[(state.wbPromptIdx || 0) % WB_PROMPTS.length];
+  const filt = state.wbFilter || 'all';
+  const shown = filt === 'all' ? state.reflections : state.reflections.filter(r => r.type === filt);
+  return `<div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+    <section class="card p-5 space-y-3">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold">Executive-Function Workbook</h3>
+        <button id="wb-next-prompt" class="text-xs font-semibold text-accent hover:underline">New prompt</button>
+      </div>
+      <div class="p-3 rounded-xl surface-muted text-xs font-medium">${escapeHtml(prompt)}</div>
+      <textarea id="wb-text" rows="5" placeholder="Write freely — zero perfection needed..." class="w-full p-3.5 rounded-xl text-sm"></textarea>
+      <button id="wb-save" class="px-5 py-2.5 rounded-xl text-sm font-semibold bg-accent text-white">Save Reflection (+10 XP)</button>
+    </section>
+    <section class="card p-5 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-base font-bold">Reflections (${shown.length})</h3>
+        <div class="flex gap-1">${[['all', 'All'], ['RSD Reset', 'RSD'], ['Workbook', 'Workbook']].map(([k, lbl]) => `<button data-wb-filt="${k}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${filt === k ? 'bg-accent text-white' : 'surface-muted text-muted'}">${lbl}</button>`).join('')}</div>
+      </div>
+      <div class="space-y-2 max-h-64 overflow-y-auto">${shown.length === 0 ? `<p class="text-xs text-muted">No entries match this filter yet.</p>` : shown.map(r => `<div class="p-3 rounded-xl surface-muted"><div class="flex justify-between items-center text-[11px] text-muted mb-1"><span class="font-semibold text-accent">${escapeHtml(r.type)}</span><div class="flex items-center gap-2"><span>${escapeHtml(r.date)}</span><button data-del-ref="${r.id}" class="hover:text-terra-500"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div></div><p class="text-xs leading-relaxed">${escapeHtml(r.text)}</p></div>`).join('')}</div>
+    </section>
+  </div>`;
+}
+
+function renderWelCycle() {
+  const phases = {
+    menstrual: { note: 'Rest & low-friction tasks.', mode: 'survival' },
+    follicular: { note: 'Rising energy — great for planning & new starts.', mode: 'standard' },
+    ovulatory: { note: 'Peak social & communication window.', mode: 'standard' },
+    luteal: { note: 'Protect bandwidth, focus on comfort & steady snacks.', mode: 'gentle' }
+  };
+  const cur = phases[state.cyclePhase] || phases.follicular;
+  return `<div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+    <section class="card p-5 space-y-4">
+      <h3 class="text-base font-bold">Cycle-to-Energy Sync</h3>
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">${Object.keys(phases).map(p => `<button data-phase="${p}" class="py-2 rounded-xl text-xs font-semibold capitalize border ${state.cyclePhase === p ? 'bg-plum-500 text-white border-plum-500' : 'border-theme surface-muted'}">${p}</button>`).join('')}</div>
+      <p class="text-sm text-muted p-3 rounded-xl surface-muted">${cur.note}</p>
+      <button id="sync-cycle-mode" class="px-4 py-2 rounded-xl text-xs font-semibold bg-accent-soft text-accent">Apply suggested Support Mode (${SUPPORT_MODES[cur.mode].label})</button>
+      <textarea id="cycle-notes" rows="2" placeholder="Optional energy/symptom notes..." class="w-full p-3 rounded-xl text-sm">${escapeHtml(state.cycleNotes)}</textarea>
+      <button id="save-cycle" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Log Phase & Note</button>
+    </section>
+    <section class="card p-5 space-y-2.5">
+      <h3 class="text-sm font-bold">Phase Log</h3>
+      <div class="space-y-2 max-h-56 overflow-y-auto">${(state.cycleLog || []).length === 0 ? `<p class="text-xs text-muted">No phase logs saved yet.</p>` : state.cycleLog.map(cl => `<div class="p-2.5 rounded-xl surface-muted text-xs"><div class="flex justify-between font-semibold capitalize mb-0.5"><span>${escapeHtml(cl.phase)}</span><span class="text-muted">${escapeHtml(cl.date)}</span></div>${cl.note ? `<div class="text-muted">${escapeHtml(cl.note)}</div>` : ''}</div>`).join('')}</div>
+    </section>
+  </div>`;
+}
+
+function bindFocus() {
+  document.querySelectorAll('[data-foc-sub]').forEach(b => b.addEventListener('click', () => { if (b.dataset.focSub !== 'reset') stopBreathing(); state.focusSub = b.dataset.focSub; saveState(); render(); }));
+  document.getElementById('toggle-zen')?.addEventListener('click', () => { state.zenMode = !state.zenMode; render(); });
+  document.getElementById('focus-task-select')?.addEventListener('change', e => {
+    const id = e.target.value;
+    state.timer.boundTaskId = id;
+    const t = state.tasks.find(x => x.id === id);
+    if (t) { state.timer.label = t.title; startFocusPreset(Math.min(45, Math.max(5, t.minutes || 15)), state.timer.breakMins, t.title); }
+    else { state.timer.label = 'Focus Sprint'; saveState(); render(); }
+  });
+  document.getElementById('focus-intention')?.addEventListener('change', e => { state.timer.intention = e.target.value.trim(); saveState(); });
+  document.getElementById('apply-custom-mins')?.addEventListener('click', () => {
+    const m = Math.min(120, Math.max(1, Number(document.getElementById('custom-mins').value) || 25));
+    startFocusPreset(m, Math.max(1, Math.round(m / 5)), state.timer.label);
+  });
+  document.getElementById('toggle-auto-break')?.addEventListener('change', e => { state.timer.autoBreak = e.target.checked; saveState(); });
+  document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => { const [w, br, lbl] = b.dataset.preset.split(','); startFocusPreset(Number(w), Number(br), state.timer.boundTaskId ? state.timer.label : lbl); }));
+  document.getElementById('t-toggle')?.addEventListener('click', () => { if (state.timer.running) pauseTimer(); else { startTimerTick(); render(); } });
+  document.getElementById('t-reset')?.addEventListener('click', () => { pauseTimer(); state.timer.secondsLeft = (state.timer.mode === 'work' ? state.timer.workMins : state.timer.breakMins) * 60; render(); });
+  document.getElementById('t-skip')?.addEventListener('click', () => { pauseTimer(); state.timer.mode = state.timer.mode === 'work' ? 'break' : 'work'; state.timer.secondsLeft = (state.timer.mode === 'work' ? state.timer.workMins : state.timer.breakMins) * 60; render(); });
+  document.querySelectorAll('[data-noise]').forEach(b => b.addEventListener('click', () => toggleNoise(b.dataset.noise)));
+  document.getElementById('noise-vol')?.addEventListener('input', e => {
+    const v = Number(e.target.value) / 100;
+    state.timer.volume = v;
+    if (noiseGain) noiseGain.gain.value = state.timer.noise === 'rain' ? v * 0.7 : v;
+    const lbl = document.getElementById('noise-vol-lbl'); if (lbl) lbl.textContent = `${Math.round(v * 100)}%`;
+    saveState();
+  });
+  document.getElementById('test-chime')?.addEventListener('click', playChime);
+  document.getElementById('parking-lot')?.addEventListener('input', e => { state.parkingLot = e.target.value; saveState(); });
+  document.getElementById('pl-clear')?.addEventListener('click', () => { state.parkingLot = ''; saveState(); render(); });
+  document.getElementById('pl-send')?.addEventListener('click', () => {
+    const lines = (state.parkingLot || '').split(/\n+/).map(l => l.replace(/^[-*•\s]+/, '').trim()).filter(Boolean);
+    if (!lines.length) { showToast('Parking lot is empty.'); return; }
+    lines.reverse().forEach((title, i) => state.tasks.unshift({ id: 't-' + Date.now() + '-' + i, title, minutes: 15, energy: 1, priority: 'medium', done: false, steps: [] }));
+    state.parkingLot = ''; addXP(5, `Moved ${lines.length} thought(s) to Tasks`); render();
+  });
+  document.getElementById('clear-sprints')?.addEventListener('click', () => { state.focusHistory = []; saveState(); render(); });
+  document.querySelectorAll('[data-sensory]').forEach(b => b.addEventListener('click', () => { const k = b.dataset.sensory; state.sensoryChecks[k] = !state.sensoryChecks[k]; saveState(); render(); }));
+  document.querySelectorAll('[data-breath-pat]').forEach(b => b.addEventListener('click', () => { stopBreathing(); state.breathPattern = b.dataset.breathPat; saveState(); render(); }));
+  document.getElementById('breath-toggle')?.addEventListener('click', () => { if (breathRunning) { stopBreathing(); render(); } else { startBreathing(); document.getElementById('breath-toggle').textContent = 'Stop'; } });
+  document.getElementById('rsd-save')?.addEventListener('click', () => {
+    const f = document.getElementById('rsd-f').value.trim(), t = document.getElementById('rsd-t').value.trim(), r = document.getElementById('rsd-r').value.trim();
+    state.rsdState = { feeling: f, thought: t, reframe: r };
+    if (f || r) state.reflections.unshift({ id: 'ref-' + Date.now(), date: new Date().toLocaleDateString(), type: 'RSD Reset', text: `${f ? f + ' → ' : ''}${r || t}` });
+    addXP(15, 'RSD reset saved');
+  });
+  document.getElementById('wb-next-prompt')?.addEventListener('click', () => { state.wbPromptIdx = ((state.wbPromptIdx || 0) + 1) % WB_PROMPTS.length; saveState(); render(); });
+  document.querySelectorAll('[data-wb-filt]').forEach(b => b.addEventListener('click', () => { state.wbFilter = b.dataset.wbFilt; saveState(); render(); }));
+  document.querySelectorAll('[data-del-ref]').forEach(b => b.addEventListener('click', () => { state.reflections = state.reflections.filter(r => r.id !== b.dataset.delRef); saveState(); render(); }));
+  document.getElementById('wb-save')?.addEventListener('click', () => {
+    const txt = document.getElementById('wb-text').value.trim(); if (!txt) return;
+    state.reflections.unshift({ id: 'ref-' + Date.now(), date: new Date().toLocaleDateString(), type: 'Workbook', text: txt });
+    document.getElementById('wb-text').value = '';
+    addXP(10, 'Reflection saved'); render();
+  });
+  document.querySelectorAll('[data-add-learn-task]').forEach(b => b.addEventListener('click', () => {
+    const m = LEARN_MODULES.find(x => x.id === b.dataset.addLearnTask); if (!m) return;
+    state.tasks.unshift({ id: 't-' + Date.now(), title: m.microAction, priority: 'medium', minutes: m.mins || 5, energy: 1, done: false, steps: [] });
+    addXP(5, 'Added micro-action to Tasks');
+  }));
+  document.querySelectorAll('[data-phase]').forEach(b => b.addEventListener('click', () => { state.cyclePhase = b.dataset.phase; saveState(); render(); }));
+  document.getElementById('sync-cycle-mode')?.addEventListener('click', () => {
+    const map = { menstrual: 'survival', follicular: 'standard', ovulatory: 'standard', luteal: 'gentle' };
+    state.supportMode = map[state.cyclePhase] || 'standard';
+    saveState(); showToast(`Support Mode set to ${SUPPORT_MODES[state.supportMode].label}.`);
+  });
+  document.getElementById('save-cycle')?.addEventListener('click', () => {
+    state.cycleNotes = document.getElementById('cycle-notes').value.trim();
+    if (!state.cycleLog) state.cycleLog = [];
+    state.cycleLog.unshift({ date: new Date().toLocaleDateString(), phase: state.cyclePhase, note: state.cycleNotes });
+    addXP(5, 'Phase logged'); render();
+  });
+}
+
+/* -------------------------------- PROGRESS -------------------------------- */
+function viewProgress() {
+  const sub = state.progressSub || 'overview';
+  const unlocked = ACHIEVEMENTS_DEF.filter(a => a.check(state)).length;
+  return `
+    <div class="space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div><h2 class="text-2xl font-bold tracking-tight">Progress</h2><p class="text-sm text-muted">Shame-free XP, achievements, activity insights & reflection history.</p></div>
+        ${subTabs([['overview', 'Overview'], ['achievements', `Achievements (${unlocked}/${ACHIEVEMENTS_DEF.length})`], ['reflections', 'Reflections']], sub, 'data-pg-sub')}
+      </div>
+      ${sub === 'overview' ? renderPgOverview(unlocked) : sub === 'achievements' ? renderPgAch() : renderPgRef()}
+    </div>`;
+}
+function renderPgOverview(unlocked) {
+  const lvl = Math.floor(state.momentumXP / 100) + 1;
+  const inLvl = state.momentumXP % 100;
+  return `
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div class="card p-4"><div class="text-xs text-muted">Gentle Level</div><div class="text-2xl font-bold mt-1">${lvl}</div><div class="progress-bar-track h-1.5 mt-2"><div class="h-full bg-accent rounded-full" style="width:${inLvl}%"></div></div></div>
+      <div class="card p-4"><div class="text-xs text-muted">Total Momentum</div><div class="text-2xl font-bold mt-1">${state.momentumXP} XP</div></div>
+      <div class="card p-4"><div class="text-xs text-muted">Active Days (no shame!)</div><div class="text-2xl font-bold mt-1">${state.activeDays}d</div></div>
+      <div class="card p-4"><div class="text-xs text-muted">Badges Unlocked</div><div class="text-2xl font-bold mt-1">${unlocked}/${ACHIEVEMENTS_DEF.length}</div></div>
+    </div>
+    <section class="card p-5"><h3 class="text-sm font-bold mb-3">Completed Wins by Area</h3><div class="relative h-60 w-full"><canvas id="progress-mix-chart"></canvas></div></section>`;
+}
+function renderPgAch() {
+  return `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">${ACHIEVEMENTS_DEF.map(a => {
+    const ok = a.check(state);
+    return `<div class="card p-4 ${ok ? 'border-sage-500/50' : 'opacity-65'}"><div class="w-9 h-9 rounded-xl ${ok ? 'bg-sage-500/15 text-sage-600' : 'surface-muted text-muted'} flex items-center justify-center mb-2.5"><i data-lucide="${a.icon}" class="w-4 h-4"></i></div><div class="text-sm font-bold">${a.title}</div><div class="text-xs text-muted mt-0.5">${a.desc}</div><div class="text-[11px] font-semibold mt-2 ${ok ? 'text-sage-600' : 'text-muted'}">${ok ? 'Unlocked' : 'In progress'}</div></div>`;
+  }).join('')}</div>`;
+}
+function renderPgRef() {
+  return `<div class="space-y-3">${state.reflections.length === 0 ? `<div class="card p-6 text-center text-sm text-muted">No reflections yet.</div>` : state.reflections.map(r => `<div class="card p-4"><div class="flex justify-between text-xs text-muted mb-1"><span class="font-semibold text-accent">${escapeHtml(r.type)}</span><span>${escapeHtml(r.date)}</span></div><p class="text-sm leading-relaxed">${escapeHtml(r.text)}</p></div>`).join('')}</div>`;
+}
+function bindProgress() {
+  document.querySelectorAll('[data-pg-sub]').forEach(b => b.addEventListener('click', () => { state.progressSub = b.dataset.pgSub; saveState(); render(); }));
+  const pc = document.getElementById('progress-mix-chart');
+  if (pc && window.Chart) {
+    charts.prog = new Chart(pc.getContext('2d'), {
+      type: 'bar',
+      data: {
+        labels: ['Tasks Done', 'Focus Sprints', 'Meals Logged', 'Workouts', 'Reflections'],
+        datasets: [{ data: [state.tasks.filter(t => t.done).length, state.focusHistory.length, state.meals.length, state.workoutLogCount, state.reflections.length], backgroundColor: ['#3b6e8c', '#4d8b7a', '#c98a3a', '#7a6896', '#5f6c7b'], borderRadius: 8 }]
+      },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } }, x: { grid: { display: false } } } }
+    });
+  }
+}
+
+/* -------------------------------- YOU (COACH + SETTINGS) -------------------------------- */
+function viewYou() {
+  const sub = state.youSub || 'coach';
+  return `
+    <div class="space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div><h2 class="text-2xl font-bold tracking-tight">You & Aviva Coach</h2><p class="text-sm text-muted">AI companion, calibration, themes, accessibility & backups.</p></div>
+        ${subTabs([['coach', 'Coach Chat'], ['calibration', 'Calibration'], ['badges', 'Achievements'], ['settings', 'Settings & Theme']], sub, 'data-you-sub')}
+      </div>
+      ${sub === 'coach' ? renderYouCoach() : sub === 'calibration' ? renderYouCal() : sub === 'badges' ? renderPgAch() : renderYouSettings()}
+    </div>`;
+}
+function renderYouCoach() {
+  const chips = ["I'm paralyzed — pick 1 tiny thing", 'Plan my next 2 hours', 'Break down my hardest task', "What's due for school?", 'Quick protein idea', 'Help me wind down'];
+  return `
+    <section class="card p-5 flex flex-col min-h-[460px]">
+      <div id="coach-chat-log" class="flex-1 space-y-3 overflow-y-auto pr-1 mb-3 max-h-[340px]">
+        ${state.coachMessages.map(m => `<div class="flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}"><div class="max-w-[85%] px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-line ${m.role === 'user' ? 'bg-accent text-white rounded-br-sm' : 'surface-muted rounded-bl-sm'}">${escapeHtml(m.text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')}</div></div>`).join('')}
+      </div>
+      <div class="flex flex-wrap gap-1.5 mb-2.5">${chips.map(c => `<button type="button" data-coach-chip="${escapeHtml(c)}" class="text-[11px] px-2.5 py-1 rounded-full surface-muted hover:opacity-80">${escapeHtml(c)}</button>`).join('')}</div>
+      <form id="coach-form" class="flex gap-2"><input id="coach-input" type="text" placeholder="Ask Aviva anything..." class="flex-1 px-3.5 py-2.5 rounded-xl text-sm" required /><button type="submit" class="px-4 py-2.5 rounded-xl text-sm font-semibold bg-accent text-white">Send</button></form>
+    </section>`;
+}
+function renderYouCal() {
+  return `<section class="card p-5 max-w-xl space-y-4">
+    <h3 class="text-base font-bold">Profile & Calibration</h3>
+    <div><label class="block text-xs font-semibold text-muted mb-1">Name</label><input id="cal-name" type="text" value="${escapeHtml(state.user.name)}" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
+    <div><label class="block text-xs font-semibold text-muted mb-1">Brain Type</label><select id="cal-brain" class="w-full px-3 py-2 rounded-xl text-sm">${Object.entries(BRAIN_TYPES).map(([k, v]) => `<option value="${k}" ${state.user.brainType === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select><p class="text-[11px] text-muted mt-1">${BRAIN_TYPES[state.user.brainType]?.desc || ''}</p></div>
+    <div><label class="block text-xs font-semibold text-muted mb-1">Coaching Style</label><select id="cal-style" class="w-full px-3 py-2 rounded-xl text-sm">${Object.entries(COACHING_STYLES).map(([k, v]) => `<option value="${k}" ${state.user.coachingStyle === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+    <div class="grid grid-cols-2 gap-3">
+      <div><label class="block text-xs font-semibold text-muted mb-1">Medication Check-In</label><select id="cal-med" class="w-full px-3 py-2 rounded-xl text-sm">${['Not logged today', 'Taken', 'Skipped / Off day', 'No meds'].map(v => `<option ${state.user.medCheck === v ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+      <div><label class="block text-xs font-semibold text-muted mb-1">Sleep Goal (hrs)</label><input id="cal-sleep" type="number" step="0.5" value="${state.user.sleepGoalHrs}" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
+    </div>
+    <button id="save-cal" class="px-5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Save Calibration</button>
+  </section>`;
+}
+function renderYouSettings() {
+  return `<section class="card p-5 max-w-xl space-y-4">
+    <h3 class="text-base font-bold">Appearance, Accessibility & Data</h3>
+    <div><label class="block text-xs font-semibold text-muted mb-2">Color Theme</label><div class="grid grid-cols-3 gap-2">${[['calm', 'Calm Blue', '#3b6e8c'], ['emerald', 'Emerald Theme', '#3f846f'], ['amber', 'Amber Theme', '#b87c32']].map(([id, lbl, col]) => `<button data-set-theme="${id}" class="py-2.5 px-2 rounded-xl text-xs font-semibold border flex items-center justify-center gap-1.5 ${state.user.theme === id ? 'border-slate-800 dark:border-white bg-accent-soft' : 'border-theme surface-muted'}"><span class="w-3 h-3 rounded-full" style="background:${col}"></span><span>${lbl}</span></button>`).join('')}</div></div>
+    <label class="flex items-center justify-between text-sm cursor-pointer"><span>Dark Mode</span><input id="s-dark" type="checkbox" ${state.user.darkMode ? 'checked' : ''} class="rounded" /></label>
+    <label class="flex items-center justify-between text-sm cursor-pointer"><span>Reduced Motion</span><input id="s-motion" type="checkbox" ${state.user.reducedMotion ? 'checked' : ''} class="rounded" /></label>
+    <label class="flex items-center justify-between text-sm cursor-pointer"><span>Larger Text (Accessibility)</span><input id="s-font" type="checkbox" ${state.user.fontSize === 'large' ? 'checked' : ''} class="rounded" /></label>
+    <label class="flex items-center justify-between text-sm cursor-pointer"><span>Gentle Reminders (In-App)</span><input id="s-notif" type="checkbox" ${state.user.notificationsEnabled ? 'checked' : ''} class="rounded" /></label>
+    <div class="pt-3 border-t border-theme grid grid-cols-1 sm:grid-cols-3 gap-2">
+      <button id="export-json" class="py-2 rounded-xl text-xs font-semibold surface-muted">Export JSON</button>
+      <button id="import-json" class="py-2 rounded-xl text-xs font-semibold surface-muted">Import JSON</button>
+      <button id="reset-json" class="py-2 rounded-xl text-xs font-semibold text-terra-600 bg-terra-500/15">Reset All</button>
+    </div>
+  </section>`;
+}
+function bindYou() {
+  document.querySelectorAll('[data-you-sub]').forEach(b => b.addEventListener('click', () => { state.youSub = b.dataset.youSub; saveState(); render(); }));
+  const log = document.getElementById('coach-chat-log'); if (log) log.scrollTop = log.scrollHeight;
+  document.getElementById('coach-form')?.addEventListener('submit', e => { e.preventDefault(); const i = document.getElementById('coach-input'); sendCoachPrompt(i.value); i.value = ''; });
+  document.querySelectorAll('[data-coach-chip]').forEach(b => b.addEventListener('click', () => sendCoachPrompt(b.dataset.coachChip)));
+  document.getElementById('save-cal')?.addEventListener('click', () => {
+    state.user.name = document.getElementById('cal-name').value.trim() || 'Friend';
+    state.user.brainType = document.getElementById('cal-brain').value;
+    state.user.coachingStyle = document.getElementById('cal-style').value;
+    state.user.medCheck = document.getElementById('cal-med').value;
+    state.user.sleepGoalHrs = Number(document.getElementById('cal-sleep').value) || 7.5;
+    saveState(); showToast('Calibration saved.'); render();
+  });
+  document.querySelectorAll('[data-set-theme]').forEach(b => b.addEventListener('click', () => { state.user.theme = b.dataset.setTheme; saveState(); render(); }));
+  document.getElementById('s-dark')?.addEventListener('change', e => { state.user.darkMode = e.target.checked; saveState(); render(); });
+  document.getElementById('s-motion')?.addEventListener('change', e => { state.user.reducedMotion = e.target.checked; saveState(); applyThemeAndMotion(); });
+  document.getElementById('s-font')?.addEventListener('change', e => { state.user.fontSize = e.target.checked ? 'large' : 'normal'; saveState(); applyThemeAndMotion(); });
+  document.getElementById('s-notif')?.addEventListener('change', e => { state.user.notificationsEnabled = e.target.checked; saveState(); showToast('Reminder preference updated.'); });
+  document.getElementById('export-json')?.addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'aviva-backup.json'; a.click(); URL.revokeObjectURL(url);
+    showToast('Backup exported.');
+  });
+  document.getElementById('import-json')?.addEventListener('click', () => document.getElementById('import-file-input').click());
+  document.getElementById('reset-json')?.addEventListener('click', () => showConfirm('Reset all Aviva data?', 'This clears local changes back to starter defaults.', () => {
+    pauseTimer(); stopNoise(); stopBreathing(); stopRestTimer(); stopStretchTimer();
+    state = structuredClone(DEFAULT_STATE);
+    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
+    saveState(); render(); showToast('Reset complete.');
+  }));
+}
+
+/* ========================================================================
+   BOOT & GLOBAL LISTENERS
+   ======================================================================== */
+document.querySelectorAll('[data-nav]').forEach(b => b.addEventListener('click', () => navigate(b.dataset.nav)));
+document.getElementById('btn-stuck-sidebar')?.addEventListener('click', openStuckModal);
+document.getElementById('btn-stuck-mobile')?.addEventListener('click', openStuckModal);
+document.getElementById('close-stuck-modal')?.addEventListener('click', closeStuckModal);
+document.getElementById('stuck-modal')?.addEventListener('click', e => { if (e.target.id === 'stuck-modal') closeStuckModal(); });
+document.getElementById('confirm-cancel')?.addEventListener('click', closeConfirm);
+document.getElementById('confirm-ok')?.addEventListener('click', () => { if (confirmCallback) confirmCallback(); closeConfirm(); });
+document.getElementById('close-detail-modal')?.addEventListener('click', closeDetailModal);
+document.getElementById('detail-modal')?.addEventListener('click', e => { if (e.target.id === 'detail-modal') closeDetailModal(); });
+document.getElementById('import-file-input')?.addEventListener('change', e => {
+  const file = e.target.files?.[0]; if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const p = JSON.parse(String(reader.result));
+      pauseTimer(); stopNoise(); stopBreathing(); stopRestTimer(); stopStretchTimer();
+      state = {
+        ...structuredClone(DEFAULT_STATE),
+        ...p,
+        user: { ...DEFAULT_STATE.user, ...(p.user || {}) },
+        fitnessPrefs: { ...DEFAULT_STATE.fitnessPrefs, ...(p.fitnessPrefs || {}) },
+        timer: { ...DEFAULT_STATE.timer, ...(p.timer || {}), running: false },
+        bodyCheck: { ...DEFAULT_STATE.bodyCheck, ...(p.bodyCheck || {}) },
+        leavePlanner: { ...DEFAULT_STATE.leavePlanner, ...(p.leavePlanner || {}) },
+        sensoryChecks: { ...DEFAULT_STATE.sensoryChecks, ...(p.sensoryChecks || {}) },
+        hardStop: { ...DEFAULT_STATE.hardStop, ...(p.hardStop || {}) },
+        anchorHabit: { ...DEFAULT_STATE.anchorHabit, ...(p.anchorHabit || {}) },
+        homeCards: { ...DEFAULT_STATE.homeCards, ...(p.homeCards || {}) },
+        rehabExcludes: { ...DEFAULT_STATE.rehabExcludes, ...(p.rehabExcludes || {}) },
+        exerciseNotes: { ...(p.exerciseNotes || {}) },
+        warmupCheckoffs: { ...(p.warmupCheckoffs || {}) },
+        sixTwelveChecks: { ...(p.sixTwelveChecks || {}) },
+        zenMode: false
+      };
+      if (state.activeTab === 'today') { state.activeTab = 'home'; state.homeSub = 'tasks'; }
+      if (state.activeTab === 'wellness') state.activeTab = 'focus';
+      if (state.activeTab === 'progress') state.activeTab = 'you';
+      if (!state.currentWorkout || !state.currentWorkout.length) {
+        state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
+      }
+      saveState(); render(); showToast('Backup imported!');
+    } catch (err) { showToast('Invalid JSON backup file.'); }
+  };
+  reader.readAsText(file);
+});
+const toggleDark = () => { state.user.darkMode = !state.user.darkMode; saveState(); render(); };
+document.getElementById('btn-theme-desktop')?.addEventListener('click', toggleDark);
+document.getElementById('btn-theme-mobile')?.addEventListener('click', toggleDark);
+
+if (!state.currentWorkout || !state.currentWorkout.length) {
+  state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
+}
+render();

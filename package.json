@@ -1,60 +1,10 @@
 {
-  "name": "adhd-life-coach",
-  "version": "0.1.0",
+  "name": "aviva-adhd-coach",
+  "version": "1.0.0",
   "private": true,
-  "main": "expo-router/entry",
+  "description": "Aviva \u2014 Neurodivergent Life Assistant (installable static PWA for Vercel)",
   "scripts": {
-    "start": "expo start",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
-    "web": "expo start --web",
-    "build:web": "expo export -p web",
-    "lint": "eslint . --ext .ts,.tsx",
-    "typecheck": "tsc --noEmit"
-  },
-  "dependencies": {
-    "@expo-google-fonts/lexend": "^0.2.3",
-    "@react-native-async-storage/async-storage": "1.23.1",
-    "@supabase/supabase-js": "^2.45.4",
-    "@tanstack/react-query": "^5.59.20",
-    "expo": "57.0.4",
-    "expo-camera": "^57.0.2",
-    "expo-constants": "~57.0.3",
-    "expo-device": "^57.0.1",
-    "expo-document-picker": "~13.0.3",
-    "expo-file-system": "^57.0.1",
-    "expo-font": "~13.0.4",
-    "expo-haptics": "^57.0.0",
-    "expo-image-picker": "^57.0.10",
-    "expo-linking": "^57.0.2",
-    "expo-notifications": "^57.0.7",
-    "expo-router": "57.0.4",
-    "expo-sharing": "^57.0.5",
-    "expo-splash-screen": "^57.0.2",
-    "expo-sqlite": "^57.0.0",
-    "expo-status-bar": "^57.0.0",
-    "jszip": "^3.10.1",
-    "mammoth": "^1.12.1",
-    "nativewind": "^4.1.10",
-    "pdfjs-dist": "^6.2.108",
-    "react": "^19.2.7",
-    "react-dom": "^19.2.7",
-    "react-native": "^0.86.0",
-    "react-native-safe-area-context": "^5.8.0",
-    "react-native-screens": "^4.26.1",
-    "react-native-web": "^0.21.2",
-    "tailwindcss": "^3.4.14",
-    "zod": "^3.23.8",
-    "zustand": "^5.0.1"
-  },
-  "devDependencies": {
-    "@babel/core": "^7.25.2",
-    "@types/react": "~19.2.7",
-    "eslint": "^8.57.0",
-    "eslint-config-expo": "^8.0.1",
-    "typescript": "~5.3.3"
-  },
-  "engines": {
-    "node": "24.x"
+    "dev": "npx serve .",
+    "start": "npx serve ."
   }
 }
