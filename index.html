@@ -149,11 +149,11 @@
   </div>
 
   <!-- Generic Recipe / Detail Modal -->
-  <div id="detail-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-900/45 backdrop-blur-sm">
-    <div class="card w-full max-w-md max-h-[85vh] overflow-y-auto p-5 sm:p-6 shadow-xl">
+  <div id="detail-modal" role="dialog" aria-modal="true" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/45 backdrop-blur-sm">
+    <div class="detail-sheet card w-full max-w-md max-h-[88vh] overflow-y-auto p-5 sm:p-6 shadow-xl rounded-b-none sm:rounded-b-2xl rounded-t-3xl sm:rounded-t-2xl">
       <div class="flex items-start justify-between gap-2 mb-3">
         <h3 id="detail-title" class="text-base font-bold"></h3>
-        <button id="close-detail-modal" class="p-1 rounded-lg hover:bg-slate-200/50"><i data-lucide="x" class="w-4 h-4"></i></button>
+        <button id="close-detail-modal" aria-label="Close" class="p-2 -m-1 rounded-xl hover:bg-slate-200/50 min-w-[36px] min-h-[36px] flex items-center justify-center"><i data-lucide="x" class="w-4 h-4"></i></button>
       </div>
       <div id="detail-body"></div>
     </div>
