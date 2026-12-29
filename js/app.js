@@ -193,6 +193,22 @@ const DEFAULT_STATE = {
   calorieGoal: 2450,
   proteinGoal: 135,
   dietaryNotes: 'No strict bans — sausage, almonds & pecans welcome.',
+  fuelFilter: 'all',     // 'all' | 'safe'
+  savedMeals: [],        // user-favorited meals for 1-tap logging
+  customRecipes: [],     // user-created recipes
+  yesterdayMeals: [      // sample starter for quick duplicate
+    { name: 'Savory Breakfast Skillet', cal: 480, protein: 29, carbs: 32, fat: 26, fiber: 4, cat: 'Breakfast' },
+    { name: 'Honey Pecan Yogurt Bowl', cal: 390, protein: 19, carbs: 42, fat: 16, fiber: 4, cat: 'Lunch' }
+  ],
+  mealConsistency: [     // 7-day consistency snapshot (true = >=80% goal)
+    { day: 'Mon', hit: true, pct: 92 },
+    { day: 'Tue', hit: true, pct: 86 },
+    { day: 'Wed', hit: false, pct: 64 },
+    { day: 'Thu', hit: true, pct: 88 },
+    { day: 'Fri', hit: true, pct: 95 },
+    { day: 'Sat', hit: false, pct: 70 },
+    { day: 'Today', hit: false, pct: 0 }
+  ],
   activeTab: 'home',
   homeSub: 'overview',   // 'overview' | 'tasks' | 'routines' | 'schedule' | 'dump'
   todaySub: 'tasks',     // legacy alias kept safe
@@ -251,7 +267,10 @@ const DEFAULT_STATE = {
   workoutCheckinMood: 'Ready',
   workoutPreset: 'full_body', // 'full_body' | 'upper' | 'lower_core' | 'quick_10' | 'core_posture'
   workoutHistory: [],
-  exerciseNotes: {}, // exerciseId -> '25lb x 10'
+  exerciseNotes: {},
+  setLogs: {},
+  warmupLogs: {},
+  wkOpenWu: {}, // exerciseId -> '25lb x 10'
   warmupCheckoffs: {}, // warmupId -> boolean
   rehabExcludes: { achilles: false, knee: false, back: false, shoulder: false },
   restTimer: { secondsLeft: 0, running: false, total: 60 },
@@ -549,6 +568,70 @@ function getEffectiveSets(ex) {
 }
 
 /* Simple, crisp inline SVG movement visuals (dark-mode friendly, zero external files) */
+function isUnilateralExercise(ex) {
+  const s = `${ex?.name || ''} ${ex?.reps || ''}`.toLowerCase();
+  return /\/ ?(side|leg|arm)|one-arm|single-leg|single leg|split squat|lunge|bird dog|dead bug|pallof/.test(s);
+}
+
+function ensureSetLogs(ex) {
+  if (!state.setLogs) state.setLogs = {};
+  const count = getEffectiveSets(ex);
+  const uni = isUnilateralExercise(ex);
+  let arr = state.setLogs[ex.id];
+  if (!Array.isArray(arr)) arr = [];
+  while (arr.length < count) arr.push(uni ? { lw: '', lr: '', rw: '', rr: '' } : { w: '', r: '' });
+  if (arr.length > count) arr = arr.slice(0, count);
+  state.setLogs[ex.id] = arr;
+  return arr;
+}
+
+function getLastSetLogSummary(ex) {
+  const logs = state.setLogs && state.setLogs[ex.id];
+  if (!Array.isArray(logs)) return '';
+  const uni = isUnilateralExercise(ex);
+  for (let i = logs.length - 1; i >= 0; i--) {
+    const l = logs[i] || {};
+    if (uni) {
+      if (l.lw || l.lr || l.rw || l.rr) return `L ${l.lw || '—'}×${l.lr || '—'} · R ${l.rw || '—'}×${l.rr || '—'}`;
+    } else if (l.w || l.r) {
+      return `${l.w || 'BW'}×${l.r || '—'}`;
+    }
+  }
+  return '';
+}
+
+function isUnilateralWarmup(w) {
+  const s = `${w?.name || ''} ${w?.time || ''} ${w?.desc || ''}`.toLowerCase();
+  return /\/ ?(side|leg|arm)|one-arm|single-leg|single leg|split squat|lunge|leg swing|bird dog|dead bug/.test(s);
+}
+
+function ensureWarmupLogs(w) {
+  if (!state.warmupLogs) state.warmupLogs = {};
+  const count = w.id === 'wu-ramp' ? 2 : 1;
+  const uni = isUnilateralWarmup(w);
+  let arr = state.warmupLogs[w.id];
+  if (!Array.isArray(arr)) arr = [];
+  while (arr.length < count) arr.push(uni ? { lw: '', lr: '', rw: '', rr: '' } : { w: '', r: '' });
+  if (arr.length > count) arr = arr.slice(0, count);
+  state.warmupLogs[w.id] = arr;
+  return arr;
+}
+
+function getWarmupLogSummary(w) {
+  const logs = state.warmupLogs && state.warmupLogs[w.id];
+  if (!Array.isArray(logs)) return '';
+  const uni = isUnilateralWarmup(w);
+  for (let i = logs.length - 1; i >= 0; i--) {
+    const l = logs[i] || {};
+    if (uni) {
+      if (l.lw || l.lr || l.rw || l.rr) return `L ${l.lw || '—'}×${l.lr || '—'} · R ${l.rw || '—'}×${l.rr || '—'}`;
+    } else if (l.w || l.r) {
+      return `${l.w ? l.w + '×' : ''}${l.r || '—'}`;
+    }
+  }
+  return '';
+}
+
 function getMoveFigKey(ex) {
   const n = (ex.name || '').toLowerCase();
   if (ex.fig) return ex.fig;
@@ -1021,8 +1104,69 @@ function getEnergyMeta(lvl) {
   return m[lvl] || m[3];
 }
 
+const LOW_DOPAMINE_MEALS = [
+  { id: 'ld1', name: 'PB + banana toast', cal: 340, protein: 11, carbs: 44, fat: 14, fiber: 5, cat: 'Breakfast' },
+  { id: 'ld2', name: 'Greek yogurt + pecans & honey', cal: 330, protein: 17, carbs: 26, fat: 18, fiber: 3, cat: 'Snacks' },
+  { id: 'ld3', name: 'Cheese, crackers & almonds', cal: 360, protein: 14, carbs: 24, fat: 24, fiber: 3, cat: 'Snacks' },
+  { id: 'ld4', name: 'Breakfast sausage + toast', cal: 390, protein: 18, carbs: 26, fat: 24, fiber: 2, cat: 'Breakfast' },
+  { id: 'ld5', name: 'Ready protein shake + apple', cal: 260, protein: 25, carbs: 32, fat: 3, fiber: 4, cat: 'Snacks' }
+];
+
+const CALORIE_BOOSTERS = [
+  { id: 'cb1', name: 'Olive oil (1 tbsp)', cal: 120, protein: 0, carbs: 0, fat: 14, fiber: 0 },
+  { id: 'cb2', name: 'Peanut butter (1 tbsp)', cal: 95, protein: 4, carbs: 3, fat: 8, fiber: 1 },
+  { id: 'cb3', name: 'Pecans (1 oz)', cal: 196, protein: 3, carbs: 4, fat: 20, fiber: 3 },
+  { id: 'cb4', name: 'Almonds (1 oz)', cal: 164, protein: 6, carbs: 6, fat: 14, fiber: 4 },
+  { id: 'cb5', name: 'Whole milk (1 cup)', cal: 150, protein: 8, carbs: 12, fat: 8, fiber: 0 },
+  { id: 'cb6', name: 'Half avocado', cal: 120, protein: 1, carbs: 6, fat: 11, fiber: 5 },
+  { id: 'cb7', name: 'Honey drizzle (1 tbsp)', cal: 64, protein: 0, carbs: 17, fat: 0, fiber: 0 }
+];
+
+function guessAisle(name) {
+  const n = String(name || '').toLowerCase();
+  if (/apple|banana|berr|spinach|broccoli|avocado|onion|tomato|lettuce|fruit|veg|pineapple|potato/.test(n)) return 'Produce';
+  if (/chicken|sausage|beef|turkey|egg|salmon|tuna|shrimp|tofu|pork|protein/.test(n)) return 'Protein';
+  if (/yogurt|milk|cheese|cheddar|butter|cream|cottage/.test(n)) return 'Dairy';
+  if (/almond|pecan|peanut|nut|cracker|chip|shake|bar|honey|granola/.test(n)) return 'Snacks';
+  if (/rice|toast|bread|oat|pasta|oil|sauce|soy|cinnamon|bean|sourdough/.test(n)) return 'Pantry';
+  return 'Other';
+}
+
+function normalizeMealCat(cat) {
+  const c = String(cat || '').toLowerCase();
+  if (c.includes('break')) return 'Breakfast';
+  if (c.includes('lunch')) return 'Lunch';
+  if (c.includes('dinner')) return 'Dinner';
+  return 'Snacks';
+}
+
+function getMacroTargets() {
+  const cal = Math.max(1200, Number(state.calorieGoal) || 2450);
+  const protein = Math.max(60, Number(state.proteinGoal) || 135);
+  const fat = Math.round((cal * 0.28) / 9);
+  const carbs = Math.max(50, Math.round((cal - protein * 4 - fat * 9) / 4));
+  const fiber = Math.max(20, Math.round((cal / 1000) * 14));
+  return { cal, protein, carbs, fat, fiber };
+}
+
 function getMealsTotals() {
-  return state.meals.reduce((a, m) => ({ cal: a.cal + (Number(m.cal) || 0), protein: a.protein + (Number(m.protein) || 0) }), { cal: 0, protein: 0 });
+  return state.meals.reduce((a, m) => ({
+    cal: a.cal + (Number(m.cal) || 0),
+    protein: a.protein + (Number(m.protein) || 0),
+    carbs: a.carbs + (Number(m.carbs) || 0),
+    fat: a.fat + (Number(m.fat) || 0),
+    fiber: a.fiber + (Number(m.fiber) || 0)
+  }), { cal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 });
+}
+
+function syncMealConsistency(totals) {
+  const target = getMacroTargets();
+  const calPct = Math.round((totals.cal / target.cal) * 100);
+  const proPct = Math.round((totals.protein / target.protein) * 100);
+  const hit = calPct >= 80 && proPct >= 80;
+  if (!Array.isArray(state.mealConsistency) || !state.mealConsistency.length) return;
+  const last = state.mealConsistency[state.mealConsistency.length - 1];
+  if (last) { last.hit = hit; last.pct = Math.min(100, calPct); }
 }
 
 function computeStudySpread() {
@@ -1736,84 +1880,396 @@ function bindToday() {
 function viewMeals() {
   const sub = state.mealsSub || 'diary';
   const totals = getMealsTotals();
+  const targets = getMacroTargets();
+  syncMealConsistency(totals);
+  const calLeft = Math.max(0, targets.cal - totals.cal);
+  const proLeft = Math.max(0, targets.protein - totals.protein);
+  const calPct = Math.min(100, Math.round(totals.cal / targets.cal * 100));
+  const hour = new Date().getHours();
+  const needsFuelNudge = hour >= 14 && calPct < 30;
+  const goalKey = state.fitnessPrefs?.goalKey || 'gain_weight';
+  const workoutFuelTip = state.bodyCheck?.moved
+    ? 'Post-workout cue: 25–35g protein + carbs helps recovery and muscle building.'
+    : (goalKey === 'gain_weight' || goalKey === 'build_muscle')
+      ? 'Pre-workout cue: light carbs + a bit of protein 60–90 min before lifting fuels output.'
+      : 'Steady fueling cue: include protein and fiber with meals to keep focus even.';
+
   return `
     <div class="space-y-5">
       <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div><h2 class="text-2xl font-bold tracking-tight">Meals & Nutrition</h2><p class="text-sm text-muted">Flexible daily diary, recipes, groceries & preferences — no food bans.</p></div>
+        <div><h2 class="text-2xl font-bold tracking-tight">Fuel &amp; Meals</h2><p class="text-sm text-muted">Flexible daily diary, macros, low-dopamine options &amp; smart groceries — no food bans.</p></div>
         ${subTabs([['diary', 'Diary'], ['recipes', 'Recipes'], ['groceries', 'Groceries'], ['prefs', 'Goals & Notes']], sub, 'data-meals-sub')}
       </div>
-      <section class="card p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div><div class="flex justify-between text-xs font-semibold mb-1"><span class="text-muted">Energy</span><span>${totals.cal} / ${state.calorieGoal} kcal</span></div><div class="progress-bar-track h-2.5"><div class="h-full bg-warm-500 rounded-full" style="width:${Math.min(100, Math.round(totals.cal / state.calorieGoal * 100))}%"></div></div></div>
-        <div><div class="flex justify-between text-xs font-semibold mb-1"><span class="text-muted">Protein</span><span>${totals.protein}g / ${state.proteinGoal}g</span></div><div class="progress-bar-track h-2.5"><div class="h-full bg-sage-500 rounded-full" style="width:${Math.min(100, Math.round(totals.protein / state.proteinGoal * 100))}%"></div></div></div>
+
+      <!-- #1 Goal-synced Macros (Cal, Protein, Carbs, Fat, Fiber) -->
+      <section class="card p-5 space-y-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div><div class="flex justify-between text-xs font-semibold mb-1"><span class="text-muted">Energy</span><span>${totals.cal} / ${targets.cal} kcal</span></div><div class="progress-bar-track h-2.5"><div class="h-full bg-warm-500 rounded-full transition-all" style="width:${calPct}%"></div></div></div>
+          <div><div class="flex justify-between text-xs font-semibold mb-1"><span class="text-muted">Protein</span><span>${totals.protein}g / ${targets.protein}g</span></div><div class="progress-bar-track h-2.5"><div class="h-full bg-sage-500 rounded-full transition-all" style="width:${Math.min(100, Math.round(totals.protein / targets.protein * 100))}%"></div></div></div>
+        </div>
+        <div class="grid grid-cols-3 gap-3 pt-1">
+          <div><div class="flex justify-between text-[11px] font-semibold mb-1"><span class="text-muted">Carbs</span><span>${totals.carbs}/${targets.carbs}g</span></div><div class="progress-bar-track h-1.5"><div class="h-full bg-accent rounded-full" style="width:${Math.min(100, Math.round(totals.carbs / targets.carbs * 100))}%"></div></div></div>
+          <div><div class="flex justify-between text-[11px] font-semibold mb-1"><span class="text-muted">Fat</span><span>${totals.fat}/${targets.fat}g</span></div><div class="progress-bar-track h-1.5"><div class="h-full bg-amber-500 rounded-full" style="width:${Math.min(100, Math.round(totals.fat / targets.fat * 100))}%"></div></div></div>
+          <div><div class="flex justify-between text-[11px] font-semibold mb-1"><span class="text-muted">Fiber</span><span>${totals.fiber}/${targets.fiber}g</span></div><div class="progress-bar-track h-1.5"><div class="h-full bg-emerald-500 rounded-full" style="width:${Math.min(100, Math.round(totals.fiber / targets.fiber * 100))}%"></div></div></div>
+        </div>
+
+        <!-- #3 Meal Gap & Surplus Check + #5 Workout Fuel Tag -->
+        <div class="pt-3 border-t border-theme flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="${needsFuelNudge ? 'text-terra-600 dark:text-amber-300 font-semibold' : 'text-muted'}">
+            ${needsFuelNudge ? 'Gentle nudge: it\'s past 2 PM and you\'re under 30% — grab a quick safe meal?' : (calLeft === 0 && proLeft === 0 ? 'Daily fuel target hit — great consistency!' : `Remaining today: <strong class="text-slate-700 dark:text-slate-200">${calLeft} kcal</strong> · <strong class="text-slate-700 dark:text-slate-200">${proLeft}g P</strong>`)}
+          </div>
+          <span class="text-[11px] px-2.5 py-0.5 rounded-full bg-accent-soft text-accent font-medium">${escapeHtml(workoutFuelTip)}</span>
+        </div>
       </section>
+
+      <!-- #10 Weekly Consistency Strip -->
+      <section class="card px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="text-xs"><strong class="text-slate-700 dark:text-slate-200">7-Day Fuel Consistency</strong> <span class="text-muted">(days ≥80% of target)</span></div>
+        <div class="flex items-center gap-2">
+          ${(state.mealConsistency || []).map(d => `<div class="flex flex-col items-center gap-1" title="${d.day}: ${d.pct}%"><span class="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${d.hit ? 'bg-sage-500 text-white' : 'surface-muted text-muted'}">${d.hit ? '✓' : '·'}</span><span class="text-[10px] text-muted">${d.day}</span></div>`).join('')}
+        </div>
+      </section>
+
       ${sub === 'diary' ? renderMealsDiary() : sub === 'recipes' ? renderMealsRecipes() : sub === 'groceries' ? renderMealsGroceries() : renderMealsPrefs()}
     </div>`;
 }
+
 function renderMealsDiary() {
+  const filt = state.fuelFilter || 'all';
+  const quickList = filt === 'safe' ? LOW_DOPAMINE_MEALS : QUICK_FOODS;
+  const cats = ['Breakfast', 'Lunch', 'Dinner', 'Snacks'];
+  const grouped = cats.map(c => ({ cat: c, items: state.meals.filter(m => normalizeMealCat(m.cat) === c) }));
+
   return `
-    <section class="card p-5">
-      <h3 class="text-sm font-bold mb-2.5">Quick-Add Foods</h3>
-      <div class="flex flex-wrap gap-2 mb-4">${QUICK_FOODS.map(f => `<button data-qf="${f.id}" class="px-3 py-1.5 rounded-full text-xs font-medium border border-theme surface-muted hover:opacity-80">+ ${escapeHtml(f.name)} <span class="text-muted">(${f.protein}g P)</span></button>`).join('')}</div>
-      <form id="custom-meal-form" class="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-3 border-t border-theme">
-        <input id="meal-name" type="text" placeholder="Custom food..." class="sm:col-span-2 px-3 py-2 rounded-xl text-sm" required />
+    <!-- #2 Low-Dopamine Filter + Quick-Add + #4 Calorie-Dense Boosters + #6 Favorites -->
+    <section class="card p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-sm font-bold">${filt === 'safe' ? 'Low-Dopamine / Can\'t-Cook Safe Meals' : 'Quick-Add Foods'}</h3>
+        <div class="flex gap-1.5">
+          <button data-fuel-filter="all" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${filt === 'all' ? 'bg-accent text-white' : 'surface-muted text-muted'}">All Foods</button>
+          <button data-fuel-filter="safe" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${filt === 'safe' ? 'bg-sage-500 text-white' : 'surface-muted text-muted'}">Low-Dopamine Safe</button>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        ${quickList.map(f => `<button data-qf="${f.id}" data-qf-src="${filt === 'safe' ? 'safe' : 'std'}" class="px-3 py-1.5 rounded-full text-xs font-medium border border-theme surface-muted hover:opacity-80">+ ${escapeHtml(f.name)} <span class="text-muted">(${f.cal} kcal · ${f.protein}g P)</span></button>`).join('')}
+      </div>
+
+      <!-- #4 Calorie-Dense Boosters -->
+      <div class="pt-3 border-t border-theme">
+        <div class="text-[11px] font-bold uppercase text-muted mb-2">Calorie-Dense Boosters (easy surplus)</div>
+        <div class="flex flex-wrap gap-1.5">
+          ${CALORIE_BOOSTERS.map(b => `<button data-booster="${b.id}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-warm-500/15 text-warm-600 dark:text-amber-300 hover:opacity-85">+ ${escapeHtml(b.name)} (+${b.cal})</button>`).join('')}
+        </div>
+      </div>
+
+      <!-- #6 Saved Custom Meals & Favorites -->
+      ${(state.savedMeals || []).length ? `
+      <div class="pt-3 border-t border-theme">
+        <div class="text-[11px] font-bold uppercase text-muted mb-2">Saved Favorites (1-tap)</div>
+        <div class="flex flex-wrap gap-1.5">
+          ${state.savedMeals.map((sm, si) => `<div class="inline-flex items-center rounded-full border border-theme surface-muted overflow-hidden"><button data-log-saved="${si}" class="px-2.5 py-1 text-[11px] font-semibold hover:opacity-80">★ ${escapeHtml(sm.name)} (${sm.cal})</button><button data-del-saved="${si}" class="px-1.5 py-1 text-[10px] text-muted hover:text-terra-500">×</button></div>`).join('')}
+        </div>
+      </div>` : ''}
+
+      <!-- Custom Meal Entry with Category + Macro Fields -->
+      <form id="custom-meal-form" class="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-3 border-t border-theme">
+        <input id="meal-name" type="text" placeholder="Custom food..." class="col-span-2 px-3 py-2 rounded-xl text-sm" required />
+        <select id="meal-cat" class="px-3 py-2 rounded-xl text-sm">
+          ${cats.map(c => `<option value="${c}">${c}</option>`).join('')}
+        </select>
         <input id="meal-cal" type="number" placeholder="Calories" class="px-3 py-2 rounded-xl text-sm" min="0" required />
-        <div class="flex gap-2"><input id="meal-pro" type="number" placeholder="Protein g" class="w-full px-3 py-2 rounded-xl text-sm" min="0" /><button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Log</button></div>
+        <input id="meal-pro" type="number" placeholder="Protein g" class="px-3 py-2 rounded-xl text-sm" min="0" />
+        <button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Log</button>
       </form>
     </section>
-    <section class="card p-5">
-      <h3 class="text-sm font-bold mb-3">Today's Diary (${state.meals.length})</h3>
-      ${state.meals.length === 0 ? `<p class="text-sm text-muted">Nothing logged yet.</p>` : `<div class="divide-y divide-slate-200/70 dark:divide-slate-700/60">${state.meals.map(m => `<div class="py-2.5 flex items-center justify-between text-sm"><div><div class="font-medium">${escapeHtml(m.name)}</div><div class="text-xs text-muted">${m.cat} · ${m.time || ''}</div></div><div class="flex items-center gap-3"><span class="text-xs font-semibold">${m.cal} kcal · ${m.protein}g P</span><button data-del-meal="${m.id}" class="text-muted hover:text-terra-500"><i data-lucide="x" class="w-4 h-4"></i></button></div></div>`).join('')}</div>`}
+
+    <!-- #7 Meal-Category Grouping, Edit & Duplicate Yesterday -->
+    <section class="card p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-sm font-bold">Today's Diary (${state.meals.length})</h3>
+        ${(state.yesterdayMeals || []).length ? `<button id="dup-yesterday" class="px-3 py-1 rounded-lg text-[11px] font-semibold surface-muted hover:opacity-80">Duplicate Yesterday (${state.yesterdayMeals.length})</button>` : ''}
+      </div>
+      ${state.meals.length === 0 ? `<p class="text-sm text-muted">Nothing logged yet — tap a quick food, booster, or duplicate yesterday above.</p>` : `
+        <div class="space-y-4">
+          ${grouped.filter(g => g.items.length).map(g => `
+            <div>
+              <div class="text-[11px] font-bold uppercase tracking-wider text-muted mb-1.5">${g.cat}</div>
+              <div class="divide-y divide-slate-200/70 dark:divide-slate-700/60 border border-theme rounded-xl px-3">
+                ${g.items.map(m => `<div class="py-2.5 flex items-center justify-between gap-2 text-sm">
+                  <div class="min-w-0">
+                    <div class="font-medium truncate">${escapeHtml(m.name)}</div>
+                    <div class="text-[11px] text-muted">${m.time || ''}${m.carbs || m.fat ? ` · ${m.carbs || 0}g C · ${m.fat || 0}g F` : ''}</div>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <span class="text-xs font-semibold">${m.cal} kcal · ${m.protein}g P</span>
+                    <button data-fav-meal="${m.id}" title="Save to favorites" class="text-muted hover:text-amber-500"><i data-lucide="star" class="w-3.5 h-3.5"></i></button>
+                    <button data-edit-meal="${m.id}" title="Edit meal" class="text-muted hover:text-accent"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                    <button data-del-meal="${m.id}" title="Delete" class="text-muted hover:text-terra-500"><i data-lucide="x" class="w-4 h-4"></i></button>
+                  </div>
+                </div>`).join('')}
+              </div>
+            </div>`).join('')}
+        </div>`}
     </section>`;
 }
+
 function renderMealsRecipes() {
-  return `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">${RECIPES.map((r, i) => `
-    <div class="card p-5 flex flex-col">
-      <div class="flex justify-between gap-2 mb-1.5"><h3 class="text-base font-bold">${escapeHtml(r.title)}</h3><span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-warm-500/15 text-warm-600 shrink-0">${r.tag}</span></div>
-      <p class="text-xs text-muted mb-3">${r.cal} kcal · ${r.protein}g P</p>
-      <div class="flex flex-wrap gap-1.5 mb-4 flex-1">${r.ingredients.map(ing => `<span class="text-[11px] px-2 py-0.5 rounded-lg surface-muted">${escapeHtml(ing)}</span>`).join('')}</div>
-      <div class="flex gap-2">
-        <button data-view-rc="${i}" class="px-3 py-2 rounded-xl text-xs font-semibold surface-muted">Steps</button>
-        <button data-log-rc="${i}" class="flex-1 py-2 rounded-xl text-xs font-semibold bg-accent text-white">Log</button>
-        <button data-shop-rc="${i}" class="flex-1 py-2 rounded-xl text-xs font-semibold surface-muted">+ Groceries</button>
+  const allRecipes = [...RECIPES.map(r => ({ ...r, isCustom: false })), ...(state.customRecipes || []).map(r => ({ ...r, isCustom: true }))];
+  return `
+    <div class="space-y-4">
+      <div class="flex items-center justify-between">
+        <p class="text-xs text-muted">${allRecipes.length} recipes (${(state.customRecipes || []).length} custom)</p>
+        <button id="btn-add-recipe" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-accent text-white flex items-center gap-1.5"><i data-lucide="plus" class="w-3.5 h-3.5"></i>Add Recipe</button>
       </div>
-    </div>`).join('')}</div>`;
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">${allRecipes.map((r, i) => `
+        <div class="card p-5 flex flex-col">
+          <div class="flex justify-between gap-2 mb-1.5"><h3 class="text-base font-bold">${escapeHtml(r.title)}</h3><span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-warm-500/15 text-warm-600 shrink-0">${escapeHtml(r.tag)}</span></div>
+          <p class="text-xs text-muted mb-3">${r.cal} kcal · ${r.protein}g P${r.carbs ? ` · ${r.carbs}g C` : ''}</p>
+          <div class="flex flex-wrap gap-1.5 mb-4 flex-1">${(r.ingredients || []).map(ing => `<span class="text-[11px] px-2 py-0.5 rounded-lg surface-muted">${escapeHtml(ing)}</span>`).join('')}</div>
+          <div class="flex gap-2">
+            <button data-view-rc="${i}" class="px-3 py-2 rounded-xl text-xs font-semibold surface-muted">Steps</button>
+            <button data-log-rc="${i}" class="flex-1 py-2 rounded-xl text-xs font-semibold bg-accent text-white">Log</button>
+            <button data-shop-rc="${i}" class="flex-1 py-2 rounded-xl text-xs font-semibold surface-muted">+ Groceries</button>
+            ${r.isCustom ? `<button data-del-rc="${escapeHtml(r.id)}" title="Delete custom recipe" class="px-2.5 py-2 rounded-xl text-xs text-muted hover:text-terra-500 surface-muted"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : ''}
+          </div>
+        </div>`).join('')}
+      </div>
+    </div>`;
 }
+
 function renderMealsGroceries() {
-  return `<section class="card p-5"><form id="add-groc-form" class="flex gap-2 mb-4"><input id="groc-name" type="text" placeholder="Add grocery item..." class="flex-1 px-3 py-2 rounded-xl text-sm" required /><button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Add</button></form><div class="space-y-2">${state.groceries.map(g => `<div class="flex items-center gap-3 p-2.5 rounded-xl surface-muted"><input type="checkbox" data-tg="${g.id}" ${g.done ? 'checked' : ''} class="rounded" /><span class="flex-1 text-sm ${g.done ? 'line-through text-muted' : 'font-medium'}">${escapeHtml(g.name)}</span><span class="text-[11px] text-muted">${escapeHtml(g.aisle)}</span><button data-dg="${g.id}" class="text-muted hover:text-terra-500"><i data-lucide="x" class="w-4 h-4"></i></button></div>`).join('')}</div></section>`;
+  const aisles = ['Produce', 'Protein', 'Dairy', 'Pantry', 'Snacks', 'Other'];
+  const grouped = aisles.map(a => ({ aisle: a, items: state.groceries.filter(g => (aisles.includes(g.aisle) ? g.aisle : guessAisle(g.name)) === a) })).filter(g => g.items.length);
+  const checkedCount = state.groceries.filter(g => g.done).length;
+  return `
+    <section class="card p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-sm font-bold">Smart Grocery List (${state.groceries.length})</h3>
+        <div class="flex gap-2">
+          <button id="copy-groc" class="px-3 py-1.5 rounded-lg text-[11px] font-semibold surface-muted">Copy List</button>
+          ${checkedCount ? `<button id="clear-checked-groc" class="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-terra-500/15 text-terra-600">Clear Checked (${checkedCount})</button>` : ''}
+        </div>
+      </div>
+      <form id="add-groc-form" class="flex gap-2">
+        <input id="groc-name" type="text" placeholder="Add grocery item (auto-sorted by aisle)..." class="flex-1 px-3 py-2 rounded-xl text-sm" required />
+        <button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Add</button>
+      </form>
+      ${grouped.length === 0 ? `<p class="text-sm text-muted">Your grocery list is empty.</p>` : grouped.map(grp => `
+        <div>
+          <div class="text-[11px] font-bold uppercase tracking-wider text-muted mb-1.5">${grp.aisle}</div>
+          <div class="space-y-1.5">${grp.items.map(g => `<div class="flex items-center gap-3 p-2.5 rounded-xl surface-muted"><input type="checkbox" data-tg="${g.id}" ${g.done ? 'checked' : ''} class="rounded" /><span class="flex-1 text-sm ${g.done ? 'line-through text-muted' : 'font-medium'}">${escapeHtml(g.name)}</span><button data-dg="${g.id}" class="text-muted hover:text-terra-500"><i data-lucide="x" class="w-4 h-4"></i></button></div>`).join('')}</div>
+        </div>`).join('')}
+    </section>`;
 }
+
 function renderMealsPrefs() {
+  const t = getMacroTargets();
   return `<section class="card p-5 max-w-lg space-y-4">
-    <h3 class="text-base font-bold">Nutrition Goals & Flexibility</h3>
+    <h3 class="text-base font-bold">Nutrition Goals &amp; Flexibility</h3>
     <div><label class="block text-xs font-semibold text-muted mb-1">Daily Calorie Target</label><input id="nut-cal" type="number" value="${state.calorieGoal}" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
     <div><label class="block text-xs font-semibold text-muted mb-1">Daily Protein Target (g)</label><input id="nut-pro" type="number" value="${state.proteinGoal}" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
+    <div class="p-3 rounded-xl surface-muted text-xs text-muted">Auto-calculated companions: <strong class="text-slate-700 dark:text-slate-200">${t.carbs}g carbs</strong> · <strong class="text-slate-700 dark:text-slate-200">${t.fat}g fat</strong> · <strong class="text-slate-700 dark:text-slate-200">${t.fiber}g fiber</strong> (update weight &amp; goal in Workouts → Prefs to recalculate automatically).</div>
     <div><label class="block text-xs font-semibold text-muted mb-1">Food Notes / Preferences</label><textarea id="nut-notes" rows="2" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.dietaryNotes)}</textarea></div>
     <button id="save-nut-prefs" class="px-5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Save Targets</button>
   </section>`;
 }
+
 function bindMeals() {
+  const allRecipes = () => [...RECIPES.map(r => ({ ...r, isCustom: false })), ...(state.customRecipes || []).map(r => ({ ...r, isCustom: true }))];
+  const nowTime = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
   document.querySelectorAll('[data-meals-sub]').forEach(b => b.addEventListener('click', () => { state.mealsSub = b.dataset.mealsSub; saveState(); render(); }));
-  document.querySelectorAll('[data-qf]').forEach(b => b.addEventListener('click', () => { const f = QUICK_FOODS.find(x => x.id === b.dataset.qf); if (f) { state.meals.unshift({ id: 'm-' + Date.now(), name: f.name, cal: f.cal, protein: f.protein, cat: f.cat, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }); state.bodyCheck.fed = true; addXP(5, `Logged ${f.name}`); render(); } }));
-  document.getElementById('custom-meal-form')?.addEventListener('submit', e => { e.preventDefault(); state.meals.unshift({ id: 'm-' + Date.now(), name: document.getElementById('meal-name').value.trim(), cal: Number(document.getElementById('meal-cal').value) || 0, protein: Number(document.getElementById('meal-pro').value) || 0, cat: 'Custom', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }); state.bodyCheck.fed = true; addXP(5, 'Meal logged'); render(); });
+  document.querySelectorAll('[data-fuel-filter]').forEach(b => b.addEventListener('click', () => { state.fuelFilter = b.dataset.fuelFilter; saveState(); render(); }));
+
+  document.querySelectorAll('[data-qf]').forEach(b => b.addEventListener('click', () => {
+    const src = b.dataset.qfSrc === 'safe' ? LOW_DOPAMINE_MEALS : QUICK_FOODS;
+    const f = src.find(x => x.id === b.dataset.qf);
+    if (f) {
+      state.meals.unshift({ id: 'm-' + Date.now(), name: f.name, cal: f.cal, protein: f.protein, carbs: f.carbs || 0, fat: f.fat || 0, fiber: f.fiber || 0, cat: normalizeMealCat(f.cat), time: nowTime() });
+      state.bodyCheck.fed = true; addXP(5, `Logged ${f.name}`); render();
+    }
+  }));
+
+  document.querySelectorAll('[data-booster]').forEach(b => b.addEventListener('click', () => {
+    const item = CALORIE_BOOSTERS.find(x => x.id === b.dataset.booster);
+    if (item) {
+      state.meals.unshift({ id: 'm-' + Date.now(), name: item.name, cal: item.cal, protein: item.protein, carbs: item.carbs, fat: item.fat, fiber: item.fiber, cat: 'Snacks', time: nowTime() });
+      state.bodyCheck.fed = true; addXP(4, `Added ${item.name}`); render();
+    }
+  }));
+
+  document.querySelectorAll('[data-log-saved]').forEach(b => b.addEventListener('click', () => {
+    const sm = (state.savedMeals || [])[Number(b.dataset.logSaved)];
+    if (sm) {
+      state.meals.unshift({ id: 'm-' + Date.now(), ...sm, time: nowTime() });
+      state.bodyCheck.fed = true; addXP(5, `Logged ${sm.name}`); render();
+    }
+  }));
+  document.querySelectorAll('[data-del-saved]').forEach(b => b.addEventListener('click', () => {
+    state.savedMeals.splice(Number(b.dataset.delSaved), 1); saveState(); render();
+  }));
+
+  document.getElementById('custom-meal-form')?.addEventListener('submit', e => {
+    e.preventDefault();
+    state.meals.unshift({
+      id: 'm-' + Date.now(),
+      name: document.getElementById('meal-name').value.trim(),
+      cal: Number(document.getElementById('meal-cal').value) || 0,
+      protein: Number(document.getElementById('meal-pro').value) || 0,
+      carbs: 0, fat: 0, fiber: 0,
+      cat: document.getElementById('meal-cat')?.value || 'Snacks',
+      time: nowTime()
+    });
+    state.bodyCheck.fed = true; addXP(5, 'Meal logged'); render();
+  });
+
+  document.getElementById('dup-yesterday')?.addEventListener('click', () => {
+    (state.yesterdayMeals || []).forEach((ym, i) => {
+      state.meals.unshift({ id: 'm-' + Date.now() + '-' + i, ...ym, time: nowTime() });
+    });
+    state.bodyCheck.fed = true; addXP(6, 'Duplicated yesterday\'s meals'); render();
+  });
+
+  document.querySelectorAll('[data-fav-meal]').forEach(b => b.addEventListener('click', () => {
+    const m = state.meals.find(x => x.id === b.dataset.favMeal);
+    if (!m) return;
+    if (!Array.isArray(state.savedMeals)) state.savedMeals = [];
+    if (state.savedMeals.some(sm => sm.name.toLowerCase() === m.name.toLowerCase())) { showToast('Already in Favorites.'); return; }
+    state.savedMeals.unshift({ name: m.name, cal: m.cal, protein: m.protein, carbs: m.carbs || 0, fat: m.fat || 0, fiber: m.fiber || 0, cat: m.cat || 'Snacks' });
+    saveState(); showToast(`Saved "${m.name}" to Favorites.`); render();
+  }));
+
+  document.querySelectorAll('[data-edit-meal]').forEach(b => b.addEventListener('click', () => {
+    const m = state.meals.find(x => x.id === b.dataset.editMeal);
+    if (!m) return;
+    openDetailModal('Edit Meal', `
+      <form id="edit-meal-form" class="space-y-3">
+        <input id="em-name" type="text" value="${escapeHtml(m.name)}" class="w-full px-3 py-2 rounded-xl text-sm" required />
+        <div class="grid grid-cols-2 gap-2">
+          <input id="em-cal" type="number" value="${m.cal}" placeholder="Calories" class="px-3 py-2 rounded-xl text-sm" required />
+          <input id="em-pro" type="number" value="${m.protein}" placeholder="Protein g" class="px-3 py-2 rounded-xl text-sm" />
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <input id="em-carb" type="number" value="${m.carbs || 0}" placeholder="Carbs g" class="px-3 py-2 rounded-xl text-sm" />
+          <input id="em-fat" type="number" value="${m.fat || 0}" placeholder="Fat g" class="px-3 py-2 rounded-xl text-sm" />
+          <input id="em-fib" type="number" value="${m.fiber || 0}" placeholder="Fiber g" class="px-3 py-2 rounded-xl text-sm" />
+        </div>
+        <select id="em-cat" class="w-full px-3 py-2 rounded-xl text-sm">
+          ${['Breakfast', 'Lunch', 'Dinner', 'Snacks'].map(c => `<option value="${c}" ${normalizeMealCat(m.cat) === c ? 'selected' : ''}>${c}</option>`).join('')}
+        </select>
+        <button type="submit" class="w-full py-2 rounded-xl text-sm font-semibold bg-accent text-white">Save Changes</button>
+      </form>`);
+    document.getElementById('edit-meal-form')?.addEventListener('submit', ev => {
+      ev.preventDefault();
+      m.name = document.getElementById('em-name').value.trim();
+      m.cal = Number(document.getElementById('em-cal').value) || 0;
+      m.protein = Number(document.getElementById('em-pro').value) || 0;
+      m.carbs = Number(document.getElementById('em-carb').value) || 0;
+      m.fat = Number(document.getElementById('em-fat').value) || 0;
+      m.fiber = Number(document.getElementById('em-fib').value) || 0;
+      m.cat = document.getElementById('em-cat').value;
+      closeDetailModal(); saveState(); showToast('Meal updated.'); render();
+    });
+  }));
+
   document.querySelectorAll('[data-del-meal]').forEach(b => b.addEventListener('click', () => { state.meals = state.meals.filter(x => x.id !== b.dataset.delMeal); saveState(); render(); }));
-  document.querySelectorAll('[data-view-rc]').forEach(b => b.addEventListener('click', () => { const r = RECIPES[Number(b.dataset.viewRc)]; openDetailModal(r.title, `<p class="text-xs text-muted mb-3">${r.cal} kcal · ${r.protein}g protein</p><h4 class="text-xs font-bold uppercase mb-1">Ingredients</h4><ul class="list-disc pl-5 text-sm mb-3 space-y-1">${r.ingredients.map(i => `<li>${escapeHtml(i)}</li>`).join('')}</ul><h4 class="text-xs font-bold uppercase mb-1">Quick Steps</h4><p class="text-sm text-muted">${escapeHtml(r.steps)}</p>`); }));
-  document.querySelectorAll('[data-log-rc]').forEach(b => b.addEventListener('click', () => { const r = RECIPES[Number(b.dataset.logRc)]; state.meals.unshift({ id: 'm-' + Date.now(), name: r.title, cal: r.cal, protein: r.protein, cat: r.tag, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }); state.mealsSub = 'diary'; state.bodyCheck.fed = true; addXP(8, `Logged ${r.title}`); render(); }));
-  document.querySelectorAll('[data-shop-rc]').forEach(b => b.addEventListener('click', () => { const r = RECIPES[Number(b.dataset.shopRc)]; r.ingredients.forEach((ing, i) => { if (!state.groceries.some(g => g.name.toLowerCase() === ing.toLowerCase())) state.groceries.unshift({ id: 'g-' + Date.now() + '-' + i, name: ing, aisle: 'Recipe', done: false }); }); saveState(); showToast('Added ingredients to Groceries.'); }));
-  document.getElementById('add-groc-form')?.addEventListener('submit', e => { e.preventDefault(); state.groceries.unshift({ id: 'g-' + Date.now(), name: document.getElementById('groc-name').value.trim(), aisle: 'General', done: false }); saveState(); render(); });
+
+  document.getElementById('btn-add-recipe')?.addEventListener('click', () => {
+    openDetailModal('Add Custom Recipe', `
+      <form id="add-rc-form" class="space-y-3">
+        <input id="rc-title" type="text" placeholder="Recipe title..." class="w-full px-3 py-2 rounded-xl text-sm" required />
+        <div class="grid grid-cols-3 gap-2">
+          <input id="rc-tag" type="text" placeholder="Tag (e.g. Fast)" value="Custom" class="px-3 py-2 rounded-xl text-sm" />
+          <input id="rc-cal" type="number" placeholder="Calories" class="px-3 py-2 rounded-xl text-sm" required />
+          <input id="rc-pro" type="number" placeholder="Protein g" class="px-3 py-2 rounded-xl text-sm" required />
+        </div>
+        <input id="rc-ing" type="text" placeholder="Ingredients (comma-separated)..." class="w-full px-3 py-2 rounded-xl text-sm" required />
+        <textarea id="rc-steps" rows="2" placeholder="Quick steps..." class="w-full px-3 py-2 rounded-xl text-sm"></textarea>
+        <button type="submit" class="w-full py-2 rounded-xl text-sm font-semibold bg-accent text-white">Save Recipe</button>
+      </form>`);
+    document.getElementById('add-rc-form')?.addEventListener('submit', ev => {
+      ev.preventDefault();
+      if (!Array.isArray(state.customRecipes)) state.customRecipes = [];
+      state.customRecipes.unshift({
+        id: 'crc-' + Date.now(),
+        title: document.getElementById('rc-title').value.trim(),
+        tag: document.getElementById('rc-tag').value.trim() || 'Custom',
+        cal: Number(document.getElementById('rc-cal').value) || 0,
+        protein: Number(document.getElementById('rc-pro').value) || 0,
+        ingredients: document.getElementById('rc-ing').value.split(',').map(s => s.trim()).filter(Boolean),
+        steps: document.getElementById('rc-steps').value.trim() || 'Combine and enjoy.'
+      });
+      closeDetailModal(); saveState(); showToast('Custom recipe saved.'); render();
+    });
+  });
+
+  document.querySelectorAll('[data-view-rc]').forEach(b => b.addEventListener('click', () => {
+    const r = allRecipes()[Number(b.dataset.viewRc)]; if (!r) return;
+    openDetailModal(r.title, `<p class="text-xs text-muted mb-3">${r.cal} kcal · ${r.protein}g protein</p><h4 class="text-xs font-bold uppercase mb-1">Ingredients</h4><ul class="list-disc pl-5 text-sm mb-3 space-y-1">${(r.ingredients || []).map(i => `<li>${escapeHtml(i)}</li>`).join('')}</ul><h4 class="text-xs font-bold uppercase mb-1">Quick Steps</h4><p class="text-sm text-muted">${escapeHtml(r.steps)}</p>`);
+  }));
+  document.querySelectorAll('[data-log-rc]').forEach(b => b.addEventListener('click', () => {
+    const r = allRecipes()[Number(b.dataset.logRc)]; if (!r) return;
+    state.meals.unshift({ id: 'm-' + Date.now(), name: r.title, cal: r.cal, protein: r.protein, carbs: r.carbs || 0, fat: r.fat || 0, fiber: r.fiber || 0, cat: normalizeMealCat(r.tag), time: nowTime() });
+    state.mealsSub = 'diary'; state.bodyCheck.fed = true; addXP(8, `Logged ${r.title}`); render();
+  }));
+  document.querySelectorAll('[data-shop-rc]').forEach(b => b.addEventListener('click', () => {
+    const r = allRecipes()[Number(b.dataset.shopRc)]; if (!r) return;
+    (r.ingredients || []).forEach((ing, i) => {
+      if (!state.groceries.some(g => g.name.toLowerCase() === ing.toLowerCase())) {
+        state.groceries.unshift({ id: 'g-' + Date.now() + '-' + i, name: ing, aisle: guessAisle(ing), done: false });
+      }
+    });
+    saveState(); showToast('Added ingredients sorted by aisle.');
+  }));
+  document.querySelectorAll('[data-del-rc]').forEach(b => b.addEventListener('click', () => {
+    state.customRecipes = (state.customRecipes || []).filter(r => r.id !== b.dataset.delRc); saveState(); render();
+  }));
+
+  document.getElementById('add-groc-form')?.addEventListener('submit', e => {
+    e.preventDefault();
+    const name = document.getElementById('groc-name').value.trim();
+    state.groceries.unshift({ id: 'g-' + Date.now(), name, aisle: guessAisle(name), done: false });
+    saveState(); render();
+  });
+  document.getElementById('clear-checked-groc')?.addEventListener('click', () => {
+    state.groceries = state.groceries.filter(g => !g.done); saveState(); render();
+  });
+  document.getElementById('copy-groc')?.addEventListener('click', async () => {
+    const txt = state.groceries.filter(g => !g.done).map(g => `- ${g.name} (${guessAisle(g.name)})`).join('\n');
+    try { await navigator.clipboard.writeText(txt || 'Grocery list is empty.'); showToast('Copied grocery list.'); }
+    catch { showToast('Copy blocked — select items manually.'); }
+  });
   document.querySelectorAll('[data-tg]').forEach(cb => cb.addEventListener('change', () => { const g = state.groceries.find(x => x.id === cb.dataset.tg); if (g) { g.done = cb.checked; saveState(); render(); } }));
   document.querySelectorAll('[data-dg]').forEach(b => b.addEventListener('click', () => { state.groceries = state.groceries.filter(x => x.id !== b.dataset.dg); saveState(); render(); }));
-  document.getElementById('save-nut-prefs')?.addEventListener('click', () => { state.calorieGoal = Number(document.getElementById('nut-cal').value) || 2000; state.proteinGoal = Number(document.getElementById('nut-pro').value) || 120; state.dietaryNotes = document.getElementById('nut-notes').value.trim(); saveState(); showToast('Nutrition targets saved.'); });
+  document.getElementById('save-nut-prefs')?.addEventListener('click', () => { state.calorieGoal = Number(document.getElementById('nut-cal').value) || 2000; state.proteinGoal = Number(document.getElementById('nut-pro').value) || 120; state.dietaryNotes = document.getElementById('nut-notes').value.trim(); saveState(); showToast('Nutrition targets saved.'); render(); });
 }
 
 /* -------------------------------- WORKOUT -------------------------------- */
 function viewWorkout() {
-  const sub = state.workoutSub || 'session';
+  let sub = state.workoutSub || 'session';
+  if (sub === 'prefs') sub = 'setup';
+  if (sub === '61225' || sub === 'rehab') { state.wkToolSub = sub; sub = 'tools'; }
+  const toolSub = state.wkToolSub || '61225';
   return `
-    <div class="space-y-5">
-      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div><h2 class="text-2xl font-bold tracking-tight">Workouts & Body</h2><p class="text-sm text-muted">Round-robin sessions with visuals, warm-ups, swaps, 6-12-25, stretch, rehab & body progress.</p></div>
-        ${subTabs([['session', 'Session'], ['61225', '6-12-25'], ['stretch', 'Stretch'], ['rehab', 'Rehab'], ['body', 'Body'], ['prefs', 'Prefs']], sub, 'data-wk-sub')}
+    <div class="space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+        <div>
+          <h2 class="text-2xl font-bold tracking-tight">Workouts</h2>
+          <p class="text-xs text-muted">Calm, step-by-step sessions tailored to your goal &amp; gym.</p>
+        </div>
+        ${subTabs([['session', 'Workout'], ['setup', 'Setup'], ['stretch', 'Stretch'], ['body', 'Body'], ['tools', 'Tools']], sub, 'data-wk-sub')}
       </div>
-      ${sub === 'session' ? renderWkSession() : sub === '61225' ? renderWk61225() : sub === 'stretch' ? renderWkStretch() : sub === 'rehab' ? renderWkRehab() : sub === 'body' ? renderWkBody() : renderWkPrefs()}
+      ${sub === 'session' ? renderWkSession()
+        : sub === 'setup' ? renderWkPrefs()
+        : sub === 'stretch' ? renderWkStretch()
+        : sub === 'body' ? renderWkBody()
+        : `<div class="space-y-4">
+            <div class="flex gap-1.5">
+              <button data-wk-tool="61225" class="px-3.5 py-1.5 rounded-full text-xs font-semibold ${toolSub === '61225' ? 'bg-accent text-white' : 'surface-muted text-muted'}">6-12-25 Method</button>
+              <button data-wk-tool="rehab" class="px-3.5 py-1.5 rounded-full text-xs font-semibold ${toolSub === 'rehab' ? 'bg-accent text-white' : 'surface-muted text-muted'}">Rehab &amp; Joint Guards</button>
+            </div>
+            ${toolSub === '61225' ? renderWk61225() : renderWkRehab()}
+          </div>`}
     </div>`;
 }
 
@@ -1822,137 +2278,238 @@ function renderWkSession() {
   const doneSets = state.currentWorkout.reduce((s, ex) => s + ensureCheckoffs(ex).filter(Boolean).length, 0);
   const pct = totalSets ? Math.round((doneSets / totalSets) * 100) : 0;
   const preset = WORKOUT_PRESETS[state.workoutPreset] || WORKOUT_PRESETS.full_body;
+  const gSpec = getGoalSpec();
+  const gymLabel = (GYM_PROFILES[state.fitnessPrefs.gymKey || 'home_bodyweight'] || GYM_PROFILES.home_bodyweight).label;
+  const matchedWarmups = getWarmupsForWorkout(state.currentWorkout);
+  const doneWu = matchedWarmups.filter(w => state.warmupCheckoffs[w.id]).length;
+  const showControls = !!state.wkControlsOpen;
+  const openEx = state.wkOpenEx || {};
 
   return `
-    <!-- #1 Inline Rest Timer Bar -->
+    <!-- Inline Rest Timer (only appears while resting) -->
     ${state.restTimer.running ? `
       <div class="card px-4 py-2.5 flex items-center justify-between gap-3 border-l-4 border-l-warm-500">
         <div class="flex items-center gap-2 text-sm font-semibold">
           <i data-lucide="timer" class="w-4 h-4 text-warm-500"></i>
           <span>Rest: <span id="rest-timer-secs" class="tabular-nums text-warm-600 dark:text-amber-300">${state.restTimer.secondsLeft}s</span></span>
         </div>
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center gap-1">
           ${[45, 60, 90, 120, 180].map(sec => `<button data-rest-set="${sec}" class="px-2 py-1 rounded-lg text-[11px] font-semibold surface-muted">${sec}s</button>`).join('')}
           <button id="rest-stop" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-terra-500/15 text-terra-600">Skip</button>
         </div>
       </div>
     ` : ''}
 
-    <!-- Pre-Workout Check-In + Switch Entire Workout + MVM -->
-    <section class="card p-4 sm:p-5 space-y-3.5">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div class="text-xs font-semibold text-sage-600 dark:text-emerald-300 uppercase tracking-wider">${escapeHtml(preset.label)} · ${escapeHtml((GYM_PROFILES[state.fitnessPrefs.gymKey || 'home_bodyweight'] || GYM_PROFILES.home_bodyweight).label)}</div>
-          <h3 class="text-base font-bold mt-0.5">${escapeHtml(state.fitnessPrefs.goal)} (${state.currentWorkout.length} exercises)</h3>
+    <!-- Minimal Summary Header Card -->
+    <section class="card p-4 space-y-3">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <h3 class="text-base font-bold truncate">${escapeHtml(gSpec.label)}</h3>
+          <p class="text-xs text-muted mt-0.5 truncate">${escapeHtml(preset.label)} · ${escapeHtml(gymLabel)} · ${state.currentWorkout.length} moves</p>
         </div>
-        <div class="flex flex-wrap gap-2">
-          <button id="btn-mvm" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-warm-500/15 text-warm-600 dark:text-amber-300 hover:opacity-85">5-Min Minimum</button>
-          <button id="restart-wk" class="px-3 py-1.5 rounded-lg text-xs font-semibold surface-muted">Restart</button>
-          <button id="finish-wk" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-sage-500 text-white">Finish</button>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button id="toggle-wk-controls" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold surface-muted flex items-center gap-1">${showControls ? 'Hide' : 'Adjust'}<i data-lucide="${showControls ? 'chevron-up' : 'sliders-horizontal'}" class="w-3.5 h-3.5"></i></button>
+          <button id="finish-wk" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sage-500 text-white">Finish</button>
         </div>
       </div>
 
-      <!-- Switch Gym + Switch Entire Workout Pickers -->
-      <div class="flex flex-wrap items-center gap-2 pt-3 border-t border-theme">
-        <span class="text-[11px] font-bold uppercase text-muted">Gym:</span>
-        <select id="wk-gym-select" class="px-3 py-1.5 rounded-xl text-xs font-semibold">
-          ${Object.entries(GYM_PROFILES).map(([k, v]) => `<option value="${k}" ${(state.fitnessPrefs.gymKey || 'home_bodyweight') === k ? 'selected' : ''}>${v.label}</option>`).join('')}
-        </select>
-        <span class="text-[11px] font-bold uppercase text-muted ml-1">Workout:</span>
-        <select id="wk-preset-select" class="px-3 py-1.5 rounded-xl text-xs font-semibold">
-          ${Object.entries(WORKOUT_PRESETS).map(([k, v]) => `<option value="${k}" ${state.workoutPreset === k ? 'selected' : ''}>${v.label}</option>`).join('')}
-        </select>
-        <button id="regen-wk" class="px-3 py-1.5 rounded-lg text-xs font-semibold surface-muted flex items-center gap-1"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>Regenerate</button>
+      <div class="flex items-center gap-3">
+        <div class="progress-bar-track h-1.5 flex-1"><div class="h-full bg-sage-500 rounded-full transition-all" style="width:${pct}%"></div></div>
+        <span class="text-[11px] font-semibold text-muted tabular-nums shrink-0">${doneSets}/${totalSets} sets</span>
       </div>
 
-      <!-- #4 Mood Check-In -->
-      <div class="flex flex-wrap items-center gap-1.5">
-        <span class="text-[11px] font-bold uppercase text-muted mr-1">Feeling:</span>
-        ${['Ready', 'Low Battery', 'Stiff', 'Wired'].map(m => `<button data-wk-mood="${m}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border ${state.workoutCheckinMood === m ? 'bg-accent text-white border-transparent' : 'border-theme surface-muted'}">${m}${m === 'Low Battery' ? ' (2 sets)' : ''}</button>`).join('')}
-      </div>
-
-      <div>
-        <div class="flex justify-between text-xs text-muted mb-1"><span>${doneSets} of ${totalSets} sets done</span><span>${pct}%</span></div>
-        <div class="progress-bar-track h-2"><div class="h-full bg-sage-500 rounded-full transition-all" style="width:${pct}%"></div></div>
-      </div>
-    </section>
-
-    <!-- Evidence-Based Goal Prescription Banner -->
-    <div class="card px-4 py-3.5 space-y-2 border-l-4 border-l-sage-500">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="text-xs"><strong class="text-sage-600 dark:text-emerald-300 uppercase tracking-wider mr-1.5">${escapeHtml(getGoalSpec().label)}</strong><span class="text-muted">${escapeHtml(getGoalSpec().tip)}</span></div>
-        <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full surface-muted text-muted shrink-0">${getGoalSpec().sets} × ${getGoalSpec().reps} · ${getGoalSpec().restSecs}s rest · ${escapeHtml(getGoalSpec().rir)}</span>
-      </div>
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">
-        <span><strong class="text-slate-700 dark:text-slate-200">Session dose:</strong> ${escapeHtml(getGoalSpec().sessionVolNote || `${getGoalSpec().recommendedCount} exercises`)}</span>
-        <span><strong class="text-slate-700 dark:text-slate-200">Load:</strong> ${escapeHtml(getGoalSpec().load)}</span>
-        <span><strong class="text-slate-700 dark:text-slate-200">Weekly target:</strong> ${escapeHtml(getGoalSpec().weeklySets)}</span>
-        <span><strong class="text-slate-700 dark:text-slate-200">Progression:</strong> ${escapeHtml(getGoalSpec().progression)}</span>
-      </div>
-      <p class="text-[10px] text-muted">Safety: Stop immediately for sharp joint pain, dizziness, or chest pain. Check with a clinician/PT if training around an injury or medical condition.</p>
-    </div>
-
-    <!-- Dynamic Warm-Up Cards matched to today's exact exercises/muscle groups -->
-    <section class="card p-4 sm:p-5">
-      ${(() => {
-        const matchedWarmups = getWarmupsForWorkout(state.currentWorkout);
-        const doneWu = matchedWarmups.filter(w => state.warmupCheckoffs[w.id]).length;
-        return `<div class="flex items-center justify-between mb-3">
-          <h3 class="text-sm font-bold flex items-center gap-2"><i data-lucide="flame" class="w-4 h-4 text-warm-500"></i>RAMP Warm-Up (${matchedWarmups.length} steps matched to today's lifts)</h3>
-          <span class="text-xs text-muted">${doneWu}/${matchedWarmups.length} done</span>
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-          ${matchedWarmups.map(w => {
-          const done = !!state.warmupCheckoffs[w.id];
-          return `<div class="p-3 rounded-xl border ${done ? 'border-sage-500/50 bg-sage-500/5' : 'border-theme'} flex items-center gap-3 cursor-pointer" data-wu-toggle="${w.id}">
-            ${renderMoveSVG(w.fig)}
-            <div class="flex-1 min-w-0">
-              <div class="flex items-center justify-between gap-2">
-                <div class="text-xs font-bold truncate ${done ? 'line-through text-muted' : ''}"><span class="text-[10px] uppercase tracking-wider text-warm-600 dark:text-amber-300 mr-1">${escapeHtml(w.phase || 'Prep')}:</span>${escapeHtml(w.name)}</div>
-                <span class="text-[10px] font-semibold text-warm-600 shrink-0">${w.time}</span>
-              </div>
-              <p class="text-[11px] text-muted mt-0.5 leading-snug">${escapeHtml(w.desc)}</p>
-              <a href="${getFormVideoUrl(w.name, 'warmup')}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="inline-flex items-center gap-1 text-[10px] font-semibold text-accent hover:underline mt-1"><i data-lucide="play-circle" class="w-3 h-3"></i>Watch form</a>
+      <!-- Hidden by default to keep screen calm -->
+      ${showControls ? `
+        <div class="pt-3 border-t border-theme space-y-2.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <select id="wk-gym-select" class="flex-1 min-w-[160px] px-3 py-1.5 rounded-xl text-xs font-semibold">
+              ${Object.entries(GYM_PROFILES).map(([k, v]) => `<option value="${k}" ${(state.fitnessPrefs.gymKey || 'home_bodyweight') === k ? 'selected' : ''}>${v.label}</option>`).join('')}
+            </select>
+            <select id="wk-preset-select" class="flex-1 min-w-[150px] px-3 py-1.5 rounded-xl text-xs font-semibold">
+              ${Object.entries(WORKOUT_PRESETS).map(([k, v]) => `<option value="${k}" ${state.workoutPreset === k ? 'selected' : ''}>${v.label}</option>`).join('')}
+            </select>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1">
+              ${['Ready', 'Low Battery', 'Stiff', 'Wired'].map(m => `<button data-wk-mood="${m}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border ${state.workoutCheckinMood === m ? 'bg-accent text-white border-transparent' : 'border-theme surface-muted'}">${m}</button>`).join('')}
             </div>
-          </div>`;
-          }).join('')}
-        </div>`;
-      })()}
-    </section>
-
-    <!-- Main Workout Cards with SVG Visuals, Form Cues, Single Swap & Notes -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-      ${state.currentWorkout.map((ex, i) => {
-        const checks = ensureCheckoffs(ex);
-        const fig = getMoveFigKey(ex);
-        return `<div class="card p-4 ${checks.every(Boolean) ? 'border-sage-500/50 bg-sage-500/5' : ''} space-y-3">
-          <div class="flex items-start gap-3">
-            ${renderMoveSVG(fig)}
-            <div class="flex-1 min-w-0">
-              <div class="flex items-center justify-between gap-1">
-                <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-accent-soft text-accent">${i + 1}. ${ex.group}</span>
-                <div class="flex items-center gap-1">
-                  <a href="${getFormVideoUrl(ex.name, 'exercise')}" target="_blank" rel="noopener noreferrer" title="Watch proper form video" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent hover:opacity-85 flex items-center gap-1"><i data-lucide="play-circle" class="w-3 h-3"></i>Form</a>
-                  <button data-swap-ex="${i}" title="Swap this exercise" class="px-2 py-1 rounded-lg text-[11px] font-semibold surface-muted hover:opacity-80 flex items-center gap-1"><i data-lucide="arrow-left-right" class="w-3 h-3"></i>Swap</button>
-                </div>
-              </div>
-              <h4 class="text-sm font-bold mt-1 leading-tight">${escapeHtml(ex.name)}</h4>
-              <p class="text-xs text-muted">${checks.length} sets × ${ex.reps} · ${escapeHtml(getGoalSpec().rir)} · ${ex.equipment}</p>
+            <div class="flex gap-1.5">
+              <button id="btn-mvm" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-warm-500/15 text-warm-600">5-Min</button>
+              <button id="regen-wk" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold surface-muted">Shuffle</button>
+              <button id="restart-wk" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold surface-muted">Reset</button>
+              <button id="go-wk-setup" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent">Edit Goals</button>
             </div>
           </div>
-          <p class="text-xs text-muted leading-snug bg-slate-100/70 dark:bg-slate-800/60 px-3 py-2 rounded-lg">${escapeHtml(ex.cue || 'Move smoothly with steady breathing.')}</p>
-          <div class="flex gap-2">${checks.map((c, si) => `<button data-ex="${ex.id}" data-set="${si}" class="flex-1 py-2 rounded-lg text-xs font-semibold border transition ${c ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted hover:opacity-85'}">Set ${si + 1}</button>`).join('')}</div>
-          <input data-ex-note="${ex.id}" type="text" value="${escapeHtml(state.exerciseNotes[ex.id] || '')}" placeholder="Log weight / reps (e.g. 15lb × 10)..." class="w-full px-3 py-1.5 rounded-lg text-xs" />
+        </div>
+      ` : ''}
+    </section>
+
+    <!-- Collapsible RAMP Warm-Up (keeps main screen uncluttered) -->
+    <details class="card group" ${doneWu > 0 && doneWu < matchedWarmups.length ? 'open' : ''}>
+      <summary class="px-4 py-3 flex items-center justify-between cursor-pointer list-none select-none">
+        <span class="text-xs font-bold flex items-center gap-2"><i data-lucide="flame" class="w-3.5 h-3.5 text-warm-500"></i>Warm-Up (RAMP · ${matchedWarmups.length} steps)</span>
+        <span class="text-[11px] font-semibold text-muted">${doneWu}/${matchedWarmups.length} done</span>
+      </summary>
+      <div class="px-4 pb-4 grid grid-cols-1 md:grid-cols-2 gap-2.5">
+        ${matchedWarmups.map(w => {
+          const done = !!state.warmupCheckoffs[w.id];
+          const uni = isUnilateralWarmup(w);
+          const wLogs = ensureWarmupLogs(w);
+          const wSum = getWarmupLogSummary(w);
+          const isOpen = !!(state.wkOpenWu && state.wkOpenWu[w.id]);
+          return `<div class="p-2.5 rounded-xl border ${done ? 'border-sage-500/50 bg-sage-500/5' : 'border-theme'} space-y-2">
+            <div class="flex items-center gap-3 cursor-pointer" data-wu-toggle="${w.id}">
+              ${renderMoveSVG(w.fig)}
+              <div class="flex-1 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="text-xs font-bold truncate ${done ? 'line-through text-muted' : ''}"><span class="text-[10px] uppercase text-warm-600 dark:text-amber-300 mr-1">${escapeHtml(w.phase || 'Prep')}:</span>${escapeHtml(w.name)}</div>
+                  <div class="flex items-center gap-1 shrink-0">
+                    ${uni ? `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-warm-500/15 text-warm-600 dark:text-amber-300">L / R</span>` : ''}
+                    <span class="text-[10px] font-semibold text-muted">${w.time}</span>
+                  </div>
+                </div>
+                <p class="text-[11px] text-muted mt-0.5 leading-snug">${escapeHtml(w.desc)}${wSum ? ` <span class="text-sage-600 dark:text-emerald-300 font-medium">· ${escapeHtml(wSum)}</span>` : ''}</p>
+                <div class="flex items-center gap-2 mt-1">
+                  <a href="${getFormVideoUrl(w.name, 'warmup')}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="inline-flex items-center gap-1 text-[10px] font-semibold text-accent hover:underline"><i data-lucide="play-circle" class="w-3 h-3"></i>Watch form</a>
+                  <span class="text-muted text-[10px]">·</span>
+                  <button type="button" data-wu-expand="${w.id}" onclick="event.stopPropagation()" class="text-[10px] font-semibold text-muted hover:text-slate-800 dark:hover:text-slate-100">${isOpen ? 'Hide log' : 'Log'}</button>
+                </div>
+              </div>
+            </div>
+            ${isOpen ? `
+              <div class="pt-2 border-t border-theme space-y-1.5" onclick="event.stopPropagation()">
+                ${uni ? `
+                  <div class="grid grid-cols-[24px_1fr_1fr] gap-1.5 text-[9px] font-bold uppercase text-muted">
+                    <span>Set</span><span>Left (lb × reps)</span><span>Right (lb × reps)</span>
+                  </div>
+                  ${wLogs.map((wl, wi) => `
+                    <div class="grid grid-cols-[24px_1fr_1fr] gap-1.5 items-center">
+                      <span class="text-[10px] font-bold text-muted">W${wi + 1}</span>
+                      <div class="flex gap-1">
+                        <input type="text" inputmode="decimal" data-wl-id="${w.id}" data-wl-set="${wi}" data-wl-f="lw" value="${escapeHtml(wl.lw || '')}" placeholder="lb" class="w-1/2 px-1.5 py-1 rounded-lg text-[11px] text-center tabular-nums" />
+                        <input type="text" inputmode="numeric" data-wl-id="${w.id}" data-wl-set="${wi}" data-wl-f="lr" value="${escapeHtml(wl.lr || '')}" placeholder="reps" class="w-1/2 px-1.5 py-1 rounded-lg text-[11px] text-center tabular-nums" />
+                      </div>
+                      <div class="flex gap-1">
+                        <input type="text" inputmode="decimal" data-wl-id="${w.id}" data-wl-set="${wi}" data-wl-f="rw" value="${escapeHtml(wl.rw || '')}" placeholder="lb" class="w-1/2 px-1.5 py-1 rounded-lg text-[11px] text-center tabular-nums" />
+                        <input type="text" inputmode="numeric" data-wl-id="${w.id}" data-wl-set="${wi}" data-wl-f="rr" value="${escapeHtml(wl.rr || '')}" placeholder="reps" class="w-1/2 px-1.5 py-1 rounded-lg text-[11px] text-center tabular-nums" />
+                      </div>
+                    </div>
+                  `).join('')}
+                ` : `
+                  <div class="grid grid-cols-[24px_1fr_1fr] gap-1.5 text-[9px] font-bold uppercase text-muted">
+                    <span>Set</span><span>Weight (lb)</span><span>Reps / sec</span>
+                  </div>
+                  ${wLogs.map((wl, wi) => `
+                    <div class="grid grid-cols-[24px_1fr_1fr] gap-1.5 items-center">
+                      <span class="text-[10px] font-bold text-muted">W${wi + 1}</span>
+                      <input type="text" inputmode="decimal" data-wl-id="${w.id}" data-wl-set="${wi}" data-wl-f="w" value="${escapeHtml(wl.w || '')}" placeholder="lb or BW" class="w-full px-2 py-1 rounded-lg text-[11px] tabular-nums" />
+                      <input type="text" inputmode="numeric" data-wl-id="${w.id}" data-wl-set="${wi}" data-wl-f="r" value="${escapeHtml(wl.r || '')}" placeholder="reps/sec" class="w-full px-2 py-1 rounded-lg text-[11px] tabular-nums" />
+                    </div>
+                  `).join('')}
+                `}
+              </div>
+            ` : ''}
+          </div>`;
+        }).join('')}
+      </div>
+    </details>
+
+    <!-- Clean Minimal Exercise List -->
+    <div class="space-y-3">
+      ${state.currentWorkout.map((ex, i) => {
+        const checks = ensureCheckoffs(ex);
+        const logs = ensureSetLogs(ex);
+        const uni = isUnilateralExercise(ex);
+        const lastLog = getLastSetLogSummary(ex);
+        const fig = getMoveFigKey(ex);
+        const isExpanded = !!openEx[ex.id];
+        const allDone = checks.every(Boolean);
+        return `<div class="card p-3.5 sm:p-4 ${allDone ? 'border-sage-500/50 bg-sage-500/5' : ''} space-y-3">
+          <div class="flex items-center gap-3">
+            ${renderMoveSVG(fig)}
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center justify-between gap-2">
+                <h4 class="text-sm font-bold truncate ${allDone ? 'text-muted line-through' : ''}">${i + 1}. ${escapeHtml(ex.name)}</h4>
+                <div class="flex items-center gap-1 shrink-0">
+                  ${uni ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-warm-500/15 text-warm-600 dark:text-amber-300">L / R</span>` : ''}
+                  <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-accent-soft text-accent">${ex.group}</span>
+                </div>
+              </div>
+              <p class="text-xs text-muted mt-0.5">${checks.length} × ${ex.reps} · ${escapeHtml(gSpec.rir)} · ${gSpec.restSecs}s rest${lastLog ? ` · <span class="text-sage-600 dark:text-emerald-300 font-medium">${escapeHtml(lastLog)}</span>` : ''}</p>
+              <div class="flex items-center gap-2 mt-1.5">
+                <a href="${getFormVideoUrl(ex.name, 'exercise')}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-accent hover:underline inline-flex items-center gap-1"><i data-lucide="play-circle" class="w-3 h-3"></i>Form</a>
+                <span class="text-muted text-[10px]">·</span>
+                <button data-swap-ex="${i}" class="text-[11px] font-semibold text-muted hover:text-slate-800 dark:hover:text-slate-100">Swap</button>
+                <span class="text-muted text-[10px]">·</span>
+                <button data-ex-expand="${ex.id}" class="text-[11px] font-semibold text-muted hover:text-slate-800 dark:hover:text-slate-100">${isExpanded ? 'Hide log' : 'Cue &amp; log'}</button>
+              </div>
+            </div>
+          </div>
+          <div class="flex gap-1.5">${checks.map((c, si) => `<button data-ex="${ex.id}" data-set="${si}" class="flex-1 py-2 rounded-lg text-xs font-semibold border transition ${c ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted hover:opacity-85'}">${c ? '✓' : `Set ${si + 1}`}</button>`).join('')}</div>
+          ${isExpanded ? `
+            <div class="pt-2.5 border-t border-theme space-y-2.5">
+              <p class="text-xs text-muted leading-snug">${escapeHtml(ex.cue || 'Move smoothly with steady breathing.')}</p>
+              <div class="space-y-1.5">
+                ${uni ? `
+                  <div class="grid grid-cols-[28px_1fr_1fr_30px] gap-1.5 text-[10px] font-bold uppercase text-muted px-0.5">
+                    <span>Set</span><span>Left (lb × reps)</span><span>Right (lb × reps)</span><span></span>
+                  </div>
+                  ${logs.map((sl, si) => `
+                    <div class="grid grid-cols-[28px_1fr_1fr_30px] gap-1.5 items-center">
+                      <span class="text-[11px] font-bold text-muted tabular-nums">S${si + 1}</span>
+                      <div class="flex items-center gap-1">
+                        <input type="text" inputmode="decimal" data-sl-ex="${ex.id}" data-sl-set="${si}" data-sl-f="lw" value="${escapeHtml(sl.lw || '')}" placeholder="lb" class="w-1/2 px-2 py-1.5 rounded-lg text-xs tabular-nums text-center" />
+                        <input type="text" inputmode="numeric" data-sl-ex="${ex.id}" data-sl-set="${si}" data-sl-f="lr" value="${escapeHtml(sl.lr || '')}" placeholder="reps" class="w-1/2 px-2 py-1.5 rounded-lg text-xs tabular-nums text-center" />
+                      </div>
+                      <div class="flex items-center gap-1">
+                        <input type="text" inputmode="decimal" data-sl-ex="${ex.id}" data-sl-set="${si}" data-sl-f="rw" value="${escapeHtml(sl.rw || '')}" placeholder="lb" class="w-1/2 px-2 py-1.5 rounded-lg text-xs tabular-nums text-center" />
+                        <input type="text" inputmode="numeric" data-sl-ex="${ex.id}" data-sl-set="${si}" data-sl-f="rr" value="${escapeHtml(sl.rr || '')}" placeholder="reps" class="w-1/2 px-2 py-1.5 rounded-lg text-xs tabular-nums text-center" />
+                      </div>
+                      <button type="button" data-ex="${ex.id}" data-set="${si}" class="h-7 w-7 rounded-lg text-xs font-bold border ${checks[si] ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted text-muted'}">✓</button>
+                    </div>
+                  `).join('')}
+                ` : `
+                  <div class="grid grid-cols-[28px_1fr_1fr_30px] gap-1.5 text-[10px] font-bold uppercase text-muted px-0.5">
+                    <span>Set</span><span>Weight (lb)</span><span>Reps</span><span></span>
+                  </div>
+                  ${logs.map((sl, si) => `
+                    <div class="grid grid-cols-[28px_1fr_1fr_30px] gap-1.5 items-center">
+                      <span class="text-[11px] font-bold text-muted tabular-nums">S${si + 1}</span>
+                      <input type="text" inputmode="decimal" data-sl-ex="${ex.id}" data-sl-set="${si}" data-sl-f="w" value="${escapeHtml(sl.w || '')}" placeholder="lb or BW" class="w-full px-2.5 py-1.5 rounded-lg text-xs tabular-nums" />
+                      <input type="text" inputmode="numeric" data-sl-ex="${ex.id}" data-sl-set="${si}" data-sl-f="r" value="${escapeHtml(sl.r || '')}" placeholder="reps" class="w-full px-2.5 py-1.5 rounded-lg text-xs tabular-nums" />
+                      <button type="button" data-ex="${ex.id}" data-set="${si}" class="h-7 w-7 rounded-lg text-xs font-bold border ${checks[si] ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted text-muted'}">✓</button>
+                    </div>
+                  `).join('')}
+                `}
+              </div>
+              <input data-ex-note="${ex.id}" type="text" value="${escapeHtml(state.exerciseNotes[ex.id] || '')}" placeholder="Optional note (e.g. felt easy, bump +5 lb)..." class="w-full px-3 py-1.5 rounded-lg text-xs" />
+            </div>
+          ` : ''}
         </div>`;
       }).join('')}
     </div>
 
-    <!-- #8 Recent Workout History -->
+    <!-- Collapsible Goal Details & Safety (out of the way) -->
+    <details class="card">
+      <summary class="px-4 py-3 flex items-center justify-between cursor-pointer list-none select-none text-xs font-semibold text-muted">
+        <span>Goal prescription, progression &amp; safety</span>
+        <i data-lucide="info" class="w-3.5 h-3.5"></i>
+      </summary>
+      <div class="px-4 pb-4 space-y-1.5 text-[11px] text-muted">
+        <p><strong class="text-slate-700 dark:text-slate-200">Dose:</strong> ${escapeHtml(gSpec.sessionVolNote)}</p>
+        <p><strong class="text-slate-700 dark:text-slate-200">Load:</strong> ${escapeHtml(gSpec.load)} · <strong class="text-slate-700 dark:text-slate-200">Weekly target:</strong> ${escapeHtml(gSpec.weeklySets)}</p>
+        <p><strong class="text-slate-700 dark:text-slate-200">Progression:</strong> ${escapeHtml(gSpec.progression)}</p>
+        <p class="pt-1">Stop immediately for sharp joint pain, dizziness, or chest pain. Check with a clinician/PT if training around an injury.</p>
+      </div>
+    </details>
+
     ${state.workoutHistory.length ? `
-      <section class="card p-4">
-        <h3 class="text-xs font-bold uppercase text-muted mb-2">Recent Completed Workouts</h3>
-        <div class="space-y-1.5">${state.workoutHistory.slice(0, 5).map(wh => `<div class="flex justify-between text-xs p-2 rounded-lg surface-muted"><span class="font-medium">${escapeHtml(wh.title)} (${wh.sets} sets)</span><span class="text-muted">${escapeHtml(wh.date)}</span></div>`).join('')}</div>
-      </section>
+      <details class="card">
+        <summary class="px-4 py-3 flex items-center justify-between cursor-pointer list-none select-none text-xs font-semibold text-muted">
+          <span>Recent workouts (${state.workoutHistory.length})</span>
+        </summary>
+        <div class="px-4 pb-4 space-y-1.5">${state.workoutHistory.slice(0, 5).map(wh => `<div class="flex justify-between text-xs p-2 rounded-lg surface-muted"><span class="font-medium">${escapeHtml(wh.title)} (${wh.sets} sets)</span><span class="text-muted">${escapeHtml(wh.date)}</span></div>`).join('')}</div>
+      </details>
     ` : ''}`;
 }
 
@@ -2037,7 +2594,7 @@ function renderWkBody() {
 function renderWkPrefs() {
   const rx = state.rehabExcludes || {};
   return `<section class="card p-5 max-w-xl space-y-4">
-    <h3 class="text-base font-bold">Fitness Preferences</h3>
+    <h3 class="text-base font-bold">Body Profile, Goals &amp; Gym</h3><p class="text-xs text-muted -mt-2">Set your weight, goal, experience, and gym here to build your workout and sync Fuel &amp; Meals targets.</p>
     <div>
       <label class="block text-xs font-semibold text-muted mb-1">Gym / Equipment Profile</label>
       <select id="pf-gym-key" class="w-full px-3 py-2.5 rounded-xl text-sm">
@@ -2094,6 +2651,15 @@ function renderWkPrefs() {
 
 function bindWorkout() {
   document.querySelectorAll('[data-wk-sub]').forEach(b => b.addEventListener('click', () => { if (b.dataset.wkSub !== 'stretch') stopStretchTimer(); state.workoutSub = b.dataset.wkSub; saveState(); render(); }));
+  document.querySelectorAll('[data-wk-tool]').forEach(b => b.addEventListener('click', () => { state.wkToolSub = b.dataset.wkTool; saveState(); render(); }));
+  document.getElementById('toggle-wk-controls')?.addEventListener('click', () => { state.wkControlsOpen = !state.wkControlsOpen; render(); });
+  document.getElementById('go-wk-setup')?.addEventListener('click', () => { state.workoutSub = 'setup'; saveState(); render(); });
+  document.querySelectorAll('[data-ex-expand]').forEach(b => b.addEventListener('click', () => {
+    if (!state.wkOpenEx) state.wkOpenEx = {};
+    const id = b.dataset.exExpand;
+    state.wkOpenEx[id] = !state.wkOpenEx[id];
+    render();
+  }));
   document.querySelectorAll('[data-rest-set]').forEach(b => b.addEventListener('click', () => startRestTimer(Number(b.dataset.restSet))));
   document.getElementById('rest-stop')?.addEventListener('click', () => { stopRestTimer(); render(); });
   document.getElementById('btn-mvm')?.addEventListener('click', () => {
@@ -2171,6 +2737,33 @@ function bindWorkout() {
     const c = ensureCheckoffs(ex), si = Number(b.dataset.set); c[si] = !c[si];
     if (c[si]) { addXP(4, `${ex.name} set ${si + 1}`); startRestTimer(getGoalSpec().restSecs || 60); }
     else { saveState(); render(); }
+  }));
+  document.querySelectorAll('[data-wu-expand]').forEach(b => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!state.wkOpenWu) state.wkOpenWu = {};
+    const id = b.dataset.wuExpand;
+    state.wkOpenWu[id] = !state.wkOpenWu[id];
+    render();
+  }));
+  document.querySelectorAll('[data-wl-id]').forEach(inp => inp.addEventListener('input', () => {
+    const wId = inp.dataset.wlId;
+    const wi = Number(inp.dataset.wlSet);
+    const field = inp.dataset.wlF;
+    if (!state.warmupLogs) state.warmupLogs = {};
+    if (!Array.isArray(state.warmupLogs[wId])) state.warmupLogs[wId] = [];
+    if (!state.warmupLogs[wId][wi]) state.warmupLogs[wId][wi] = {};
+    state.warmupLogs[wId][wi][field] = inp.value.trim();
+    saveState();
+  }));
+  document.querySelectorAll('[data-sl-ex]').forEach(inp => inp.addEventListener('input', () => {
+    const exId = inp.dataset.slEx;
+    const si = Number(inp.dataset.slSet);
+    const field = inp.dataset.slF;
+    if (!state.setLogs) state.setLogs = {};
+    if (!Array.isArray(state.setLogs[exId])) state.setLogs[exId] = [];
+    if (!state.setLogs[exId][si]) state.setLogs[exId][si] = {};
+    state.setLogs[exId][si][field] = inp.value.trim();
+    saveState();
   }));
   document.querySelectorAll('[data-ex-note]').forEach(inp => inp.addEventListener('change', () => {
     state.exerciseNotes[inp.dataset.exNote] = inp.value.trim(); saveState();
