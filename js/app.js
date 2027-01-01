@@ -273,7 +273,7 @@ const DEFAULT_STATE = {
   momentumXP: 120,
   activeDays: 3,
   hydration: 3,
-  hydrationGoal: 8,
+  hydrationGoal: 9,
   nutritionAutoSync: true,
   calorieGoal: 2450,
   proteinGoal: 135,
@@ -412,6 +412,7 @@ const DEFAULT_STATE = {
   rsdState: { feeling: '', thought: '', reframe: '' },
   cyclePhase: 'follicular',
   cycleNotes: '',
+  cycleProfile: { lastPeriodStart: '', cycleLength: 28, periodLength: 5, periodStarts: [], todaySymptoms: [] },
   appleHealthSync: { lastBody: '', lastCycle: '', lastFood: '', source: '', foodSummary: null },
   reflections: [
     { id: 'ref1', date: new Date().toLocaleDateString(), type: 'Check-In', text: 'Starting with one tiny win lowers overwhelm way faster than forcing a huge plan.' }
@@ -520,7 +521,7 @@ function normalizeAndMergeState(rawInput, baseState, opts = {}) {
   // Copy safe primitive top-level fields from p over base
   const scalarKeys = [
     'energy', 'supportMode', 'mood', 'homeCustomizeOpen', 'momentumXP', 'activeDays',
-    'hydration', 'hydrationGoal', 'nutritionAutoSync', 'calorieGoal', 'proteinGoal', 'dietaryNotes', 'fuelFilter', '_savedAt',
+    'hydration', 'hydrationGoal', 'nutritionAutoSync', 'showAllMacros', 'calorieGoal', 'proteinGoal', 'dietaryNotes', 'fuelFilter', '_savedAt',
     'activeTab', 'homeSub', 'todaySub', 'mealsSub', 'workoutSub', 'focusSub', 'youSub',
     'filterByEnergy', 'activeRoutine', 'parkingLot', 'breathPattern', 'wbFilter', 'wbPromptIdx',
     'workoutLogCount', 'workoutCheckinMood', 'workoutPreset', 'wkWarmupActive', 'wkWarmupIdx',
@@ -543,6 +544,8 @@ function normalizeAndMergeState(rawInput, baseState, opts = {}) {
     else if (!Array.isArray(base[k])) base[k] = def[k];
   });
   if (Array.isArray(p.dayBlocks) && p.dayBlocks.length) base.dayBlocks = p.dayBlocks;
+  if (p.cycleProfile && typeof p.cycleProfile === 'object') base.cycleProfile = { ...(def.cycleProfile || {}), ...(base.cycleProfile || {}), ...p.cycleProfile, periodStarts: Array.isArray(p.cycleProfile.periodStarts) ? p.cycleProfile.periodStarts : (base.cycleProfile?.periodStarts || []), todaySymptoms: Array.isArray(p.cycleProfile.todaySymptoms) ? p.cycleProfile.todaySymptoms : [] };
+  else if (!base.cycleProfile) base.cycleProfile = structuredClone(def.cycleProfile);
   else if (!Array.isArray(base.dayBlocks) || !base.dayBlocks.length) base.dayBlocks = def.dayBlocks;
 
   if (Array.isArray(p.ndProfiles) && p.ndProfiles.length) base.ndProfiles = p.ndProfiles;
@@ -810,7 +813,7 @@ function applyThemeAndMotion() {
 // Evidence-based parameters aligned with ACSM (2026), NSCA & ISSN guidelines
 const BODY_GOALS = {
   gain_weight: {
-    label: 'Gain Weight & Build Mass', sets: 4, reps: '8–10', restSecs: 90,
+    label: 'Gain Weight & Build Mass', sets: 4, reps: '8–10', restSecs: 120,
     recommendedCount: 5, sessionVolNote: '5 exercises × 4 sets = 20 hard sets (~45–55 min; avoids junk volume)',
     rir: '1–3 RIR', load: '67–80% 1RM', weeklySets: '10+ sets/muscle/wk',
     progression: 'Double progression: once you hit 10 clean reps across all sets, add 2.5–5 lb next session.',
@@ -818,7 +821,7 @@ const BODY_GOALS = {
     tip: 'Target a modest +300–500 kcal surplus (~0.5–1 lb/wk) with 1.6–2.0 g/kg protein and compound lifts first.'
   },
   build_muscle: {
-    label: 'Build Muscle / Hypertrophy', sets: 3, reps: '8–12', restSecs: 90,
+    label: 'Build Muscle / Hypertrophy', sets: 3, reps: '8–12', restSecs: 120,
     recommendedCount: 6, sessionVolNote: '6 exercises × 3 sets = 18 hard sets (~45–55 min; balanced angles)',
     rir: '1–3 RIR', load: '67–85% 1RM', weeklySets: '10–16 sets/muscle/wk',
     progression: 'Add 1–2 reps per set over time; increase load slightly when hitting 12 clean reps.',
@@ -2193,6 +2196,109 @@ function normalizeMealCat(cat) {
   return 'Snacks';
 }
 
+// Peer-reviewed clinical, medical, kinesiology & mental health evidence registry
+const EVIDENCE_LIBRARY = [
+  {
+    domain: 'Kinesiology & Resistance Training',
+    icon: 'dumbbell',
+    sources: 'ACSM Position Stand · NSCA · Schoenfeld et al. (2016, 2017) · Grgic et al. (2018) · Zourdos et al. (2016)',
+    details: '4–7 exercises/session (10–20 hard sets/muscle/wk) avoids junk volume; 120s rest for hypertrophy and 180s for heavy strength (4–6 reps) outperforms short rests; 1–3 RIR (Reps in Reserve) autoregulates intensity; RAMP warm-ups prepare target joints.'
+  },
+  {
+    domain: 'Sports Nutrition & Hydration',
+    icon: 'utensils',
+    sources: 'ISSN Position Stand (2017, 2023) · Morton et al. (2018) · Helms et al. (2014) · PROT-AGE · NASEM / USDA DRI',
+    details: 'Protein scaled to 1.6–2.2 g/kg (0.73–1.0 g/lb) with +0.1 g/lb for age 55+ anabolic resistance; fat kept >=20–30% kcal for endocrine health; fiber at 14 g/1,000 kcal (NASEM DRI); hydration scaled to ~0.5 oz/lb (~30–35 mL/kg) + training fluids rather than the unscientific 8×8 myth.'
+  },
+  {
+    domain: 'ADHD & Executive Function',
+    icon: 'timer',
+    sources: 'Barkley (2015) · Ramsay (2020, Adult ADHD CBT) · Söderlund et al. (2007, 2016) · Risko & Gilbert (2016)',
+    details: 'Visible ring timers externalize time to counter time-blindness; 5-min "Just Start" sprints use Behavioral Activation to lower initiation friction; Brown/Pink noise leverages the Moderate Brain Arousal (stochastic resonance) model; the Parking Lot applies Cognitive Offloading to protect working memory.'
+  },
+  {
+    domain: 'Mental Health & Nervous System',
+    icon: 'wind',
+    sources: 'Balban et al. (2023, Cell Reports Medicine) · Zaccaro et al. (2018) · Lieberman et al. (2007) · Beck CBT · Linehan DBT',
+    details: 'Cyclic Sighing (double inhale + extended exhale) is RCT-proven to rapidly down-regulate autonomic arousal; paced/extended-exhale breathing boosts vagal tone; RSD Reset pairs Affect Labeling (reduces amygdala reactivity) with CBT cognitive reappraisal & DBT "Check the Facts".'
+  },
+  {
+    domain: 'Learning & Memory Science',
+    icon: 'graduation-cap',
+    sources: 'Cepeda et al. (2006, Psych. Bull.) · Dunlosky et al. (2013, PSPI) · Roediger & Karpicke (2006)',
+    details: '7-Day Workload Spreader enforces Distributed Practice (Spacing Effect) over cramming; auto-generated study steps prioritize Active Recall / Retrieval Practice (self-testing) and self-explanation over passive rereading.'
+  },
+  {
+    domain: 'Cycle & Symptom Autoregulation',
+    icon: 'activity',
+    sources: 'McNulty et al. (2020, Sports Med.) · Colenso-Semple et al. (2023) · Eng et al. (2024)',
+    details: 'Meta-analyses show cycle phase alone does not dictate a rigid training split—daily symptom and RIR autoregulation works best. Late-luteal / perimenstrual estrogen drops can temporarily increase ADHD friction for some people, making personal symptom logs useful for support adjustments.'
+  }
+];
+
+function openEvidenceModal(focusDomain = '') {
+  const html = `
+    <div class="space-y-3 text-left">
+      <p class="text-xs text-muted leading-relaxed">Every formula, timer, macro target, and training rule in Aviva is grounded in peer-reviewed medical, kinesiology, sports nutrition, and clinical psychology research—never arbitrary heuristics.</p>
+      <div class="space-y-2.5 max-h-[58vh] overflow-y-auto pr-1">
+        ${EVIDENCE_LIBRARY.map(item => `
+          <div class="p-3.5 rounded-xl border ${focusDomain && item.domain.toLowerCase().includes(focusDomain.toLowerCase()) ? 'border-accent bg-accent-soft/40' : 'border-theme surface-muted'} space-y-1">
+            <div class="flex items-center gap-1.5 text-xs font-bold"><i data-lucide="${item.icon}" class="w-3.5 h-3.5 text-accent"></i><span>${escapeHtml(item.domain)}</span></div>
+            <div class="text-[11px] font-semibold text-accent">${escapeHtml(item.sources)}</div>
+            <p class="text-[11px] text-muted leading-relaxed">${escapeHtml(item.details)}</p>
+          </div>
+        `).join('')}
+      </div>
+      <div class="p-2.5 rounded-xl border border-theme text-[11px] text-muted">
+        <strong>Clinical Note:</strong> Aviva is an evidence-based self-management tool and does not replace individualized medical, nutritional, or psychiatric care.
+      </div>
+    </div>`;
+  openDetailModal('Evidence & Clinical Basis', html);
+}
+
+// Evidence-based relevant macros per Body Goal (ISSN 2017/2023 · ACSM · NASEM — low cognitive load)
+const GOAL_MACRO_PROFILES = {
+  gain_weight: {
+    primary: ['cal', 'protein'],
+    secondary: ['carbs'],
+    why: 'ISSN / ACSM: Modest surplus (+300–500 kcal), 1.6–2.0 g/kg protein for synthesis, and carbs to fuel hypertrophy volume.'
+  },
+  build_muscle: {
+    primary: ['cal', 'protein'],
+    secondary: ['carbs'],
+    why: 'ISSN / Morton et al. (2018): 1.6–2.2 g/kg protein plus energy & carbs to support progressive hypertrophy sets.'
+  },
+  strength: {
+    primary: ['protein', 'carbs'],
+    secondary: ['cal'],
+    why: 'NSCA / ISSN: Protein for neuromuscular recovery and carbs + energy to maintain heavy-lift CNS output.'
+  },
+  lose_fat: {
+    primary: ['cal', 'protein'],
+    secondary: ['fiber'],
+    why: 'Helms et al. (2014) / NASEM: Modest deficit, high protein to preserve lean mass, and 14 g/1,000 kcal fiber for satiety.'
+  },
+  endurance: {
+    primary: ['carbs', 'cal'],
+    secondary: ['protein'],
+    why: 'ACSM / ISSN: Carbohydrates & energy replenish muscle glycogen, paired with protein for tissue repair.'
+  },
+  mobility: {
+    primary: ['protein', 'fiber'],
+    secondary: [],
+    why: 'NASEM / PROT-AGE: Steady protein and dietary fiber for connective-tissue health without calorie-tracking pressure.'
+  }
+};
+
+function getRelevantMacrosForGoal(goalKey) {
+  const k = goalKey || state.fitnessPrefs?.goalKey || 'gain_weight';
+  const prof = GOAL_MACRO_PROFILES[k] || GOAL_MACRO_PROFILES.gain_weight;
+  if (state.showAllMacros) {
+    return { primary: ['cal', 'protein'], secondary: ['carbs', 'fat', 'fiber'], all: ['cal', 'protein', 'carbs', 'fat', 'fiber'], why: 'Showing all 5 macros (manual toggle).' };
+  }
+  return { ...prof, all: [...prof.primary, ...prof.secondary] };
+}
+
 function syncNutritionFromBodyGoals() {
   if (state.nutritionAutoSync === false) return;
   const g = getPersonalizedTargets(state.fitnessPrefs);
@@ -2200,14 +2306,26 @@ function syncNutritionFromBodyGoals() {
   state.proteinGoal = g.proTarget;
 }
 
+// Evidence-based hydration target (NASEM / ACSM: ~0.5 oz/lb baseline + training fluid, in 8-oz cups)
+function getHydrationTargetCups() {
+  const wt = getCurrentBodyWeightLb();
+  const baseCups = wt ? Math.round((wt * 0.5) / 8) : 9; // ~2.2L adult baseline when weight not entered
+  const trainedToday = (state.workoutHistory || []).some(w => (w.date || '').slice(0, 10) === new Date().toISOString().slice(0, 10));
+  return Math.max(7, Math.min(16, baseCups + (trainedToday ? 2 : 0)));
+}
+
 function getMacroTargets() {
   const auto = state.nutritionAutoSync !== false;
   const g = getPersonalizedTargets(state.fitnessPrefs);
+  const k = state.fitnessPrefs?.goalKey || 'gain_weight';
   const cal = Math.max(1200, auto ? g.calTarget : (Number(state.calorieGoal) || g.calTarget || 2000));
   const protein = Math.max(60, auto ? g.proTarget : (Number(state.proteinGoal) || g.proTarget || 120));
-  const fat = Math.round((cal * 0.28) / 9);
+  // ISSN / ACSM: Keep dietary fat >=20% kcal (min ~0.5 g/kg for endocrine health)
+  const fatPct = (k === 'lose_fat' || k === 'endurance') ? 0.25 : k === 'mobility' ? 0.30 : 0.28;
+  const minFatG = g.currentWeightLb ? Math.round((g.currentWeightLb / 2.20462) * 0.5) : 40;
+  const fat = Math.max(minFatG, Math.round((cal * fatPct) / 9));
   const carbs = Math.max(50, Math.round((cal - protein * 4 - fat * 9) / 4));
-  const fiber = Math.max(20, Math.round((cal / 1000) * 14));
+  const fiber = Math.max(20, Math.round((cal / 1000) * 14)); // NASEM / USDA DRI: 14 g per 1,000 kcal
   const tw = Number(state.fitnessPrefs?.targetWeightLb);
   const targetWeightLb = (Number.isFinite(tw) && tw >= 60 && tw <= 500) ? Number(tw.toFixed(1)) : null;
   return { cal, protein, carbs, fat, fiber, auto, goalLabel: g.label, weightLb: g.currentWeightLb, targetWeightLb };
@@ -3123,7 +3241,8 @@ function viewHome() {
   const mealTotals = getMealsTotals();
   const spread = computeStudySpread();
   const wkDone = state.currentWorkout.filter(ex => ensureCheckoffs(ex).every(Boolean)).length;
-  const waterPct = Math.min(100, Math.round((state.hydration / state.hydrationGoal) * 100));
+  const waterGoal = getHydrationTargetCups();
+  const waterPct = Math.min(100, Math.round((state.hydration / waterGoal) * 100));
   const bc = state.bodyCheck;
   const bcDone = Object.values(bc).filter(Boolean).length;
   const showWrap = hc.wrap && (h >= 19 || state.forceShowWrap);
@@ -3387,7 +3506,7 @@ function viewHome() {
             <div class="card p-4 sm:p-5">
               <div class="flex items-center justify-between mb-2">
                 <div class="flex items-center gap-2"><i data-lucide="droplets" class="w-4 h-4 text-calm-500"></i><h3 class="text-sm font-bold">Hydration</h3></div>
-                <span class="text-xs font-semibold text-muted">${state.hydration}/${state.hydrationGoal} cups</span>
+                <span class="text-xs font-semibold text-muted">${state.hydration}/${waterGoal} cups</span>
               </div>
               <div class="progress-bar-track h-2.5 mb-3"><div class="h-full bg-accent rounded-full transition-all" style="width:${waterPct}%"></div></div>
               <div class="flex gap-2">
@@ -4161,23 +4280,39 @@ function viewMeals() {
           </span>
           <button type="button" data-meals-sub="prefs" class="text-accent font-semibold hover:underline">Adjust goal →</button>
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div><div class="flex justify-between text-xs font-semibold mb-1"><span class="text-muted">Energy</span><span>${totals.cal} / ${targets.cal} kcal</span></div><div class="progress-bar-track h-2.5"><div class="h-full bg-warm-500 rounded-full transition-all" style="width:${calPct}%"></div></div></div>
-          <div><div class="flex justify-between text-xs font-semibold mb-1"><span class="text-muted">Protein</span><span>${totals.protein}g / ${targets.protein}g</span></div><div class="progress-bar-track h-2.5"><div class="h-full bg-sage-500 rounded-full transition-all" style="width:${Math.min(100, Math.round(totals.protein / targets.protein * 100))}%"></div></div></div>
-        </div>
-        <div class="grid grid-cols-3 gap-3 pt-1">
-          <div><div class="flex justify-between text-[11px] font-semibold mb-1"><span class="text-muted">Carbs</span><span>${totals.carbs}/${targets.carbs}g</span></div><div class="progress-bar-track h-1.5"><div class="h-full bg-accent rounded-full" style="width:${Math.min(100, Math.round(totals.carbs / targets.carbs * 100))}%"></div></div></div>
-          <div><div class="flex justify-between text-[11px] font-semibold mb-1"><span class="text-muted">Fat</span><span>${totals.fat}/${targets.fat}g</span></div><div class="progress-bar-track h-1.5"><div class="h-full bg-amber-500 rounded-full" style="width:${Math.min(100, Math.round(totals.fat / targets.fat * 100))}%"></div></div></div>
-          <div><div class="flex justify-between text-[11px] font-semibold mb-1"><span class="text-muted">Fiber</span><span>${totals.fiber}/${targets.fiber}g</span></div><div class="progress-bar-track h-1.5"><div class="h-full bg-emerald-500 rounded-full" style="width:${Math.min(100, Math.round(totals.fiber / targets.fiber * 100))}%"></div></div></div>
-        </div>
-
-        <!-- #3 Meal Gap & Surplus Check + #5 Workout Fuel Tag -->
-        <div class="pt-3 border-t border-theme flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div class="${needsFuelNudge ? 'text-terra-600 dark:text-amber-300 font-semibold' : 'text-muted'}">
-            ${needsFuelNudge ? 'Gentle nudge: it\'s past 2 PM and you\'re under 30% — grab a quick safe meal?' : (calLeft === 0 && proLeft === 0 ? 'Daily fuel target hit — great consistency!' : `Remaining today: <strong class="text-slate-700 dark:text-slate-200">${calLeft} kcal</strong> · <strong class="text-slate-700 dark:text-slate-200">${proLeft}g P</strong>`)}
-          </div>
-          <span class="text-[11px] px-2.5 py-0.5 rounded-full bg-accent-soft text-accent font-medium">${escapeHtml(workoutFuelTip)}</span>
-        </div>
+        ${(() => {
+          const mProf = getRelevantMacrosForGoal(goalKey);
+          const meta = {
+            cal: { label: 'Energy', cur: totals.cal, tgt: targets.cal, unit: ' kcal', bar: 'bg-warm-500' },
+            protein: { label: 'Protein', cur: totals.protein, tgt: targets.protein, unit: 'g', bar: 'bg-sage-500' },
+            carbs: { label: 'Carbs', cur: totals.carbs, tgt: targets.carbs, unit: 'g', bar: 'bg-accent' },
+            fat: { label: 'Fat', cur: totals.fat, tgt: targets.fat, unit: 'g', bar: 'bg-amber-500' },
+            fiber: { label: 'Fiber', cur: totals.fiber, tgt: targets.fiber, unit: 'g', bar: 'bg-emerald-500' }
+          };
+          const barHtml = (k, big) => {
+            const m = meta[k];
+            const p = Math.min(100, Math.round((m.cur / Math.max(1, m.tgt)) * 100));
+            return `<div><div class="flex justify-between ${big ? 'text-xs' : 'text-[11px]'} font-semibold mb-1"><span class="text-muted">${m.label}</span><span>${m.cur}${m.unit === 'g' ? 'g' : ''} / ${m.tgt}${m.unit}</span></div><div class="progress-bar-track ${big ? 'h-2.5' : 'h-1.5'}"><div class="h-full ${m.bar} rounded-full transition-all" style="width:${p}%"></div></div></div>`;
+          };
+          const remParts = mProf.all.map(k => {
+            const m = meta[k];
+            const left = Math.max(0, m.tgt - m.cur);
+            return left > 0 ? `<strong class="text-slate-700 dark:text-slate-200">${left}${m.unit === ' kcal' ? ' kcal' : 'g ' + m.label[0]}</strong>` : null;
+          }).filter(Boolean);
+          const secCols = mProf.secondary.length === 1 ? 'grid-cols-1' : mProf.secondary.length === 2 ? 'grid-cols-2' : 'grid-cols-3';
+          return `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              ${mProf.primary.map(k => barHtml(k, true)).join('')}
+            </div>
+            ${mProf.secondary.length ? `<div class="grid ${secCols} gap-3 pt-1">${mProf.secondary.map(k => barHtml(k, false)).join('')}</div>` : ''}
+            <p class="text-[11px] text-muted">${escapeHtml(mProf.why)}</p>
+            <div class="pt-3 border-t border-theme flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="${needsFuelNudge && mProf.all.includes('cal') ? 'text-terra-600 dark:text-amber-300 font-semibold' : 'text-muted'}">
+                ${needsFuelNudge && mProf.all.includes('cal') ? 'Gentle nudge: it\'s past 2 PM and you\'re under 30% — grab a quick safe meal?' : (!remParts.length ? 'Daily goal macros hit — great consistency!' : `Remaining today: ${remParts.join(' · ')}`)}
+              </div>
+              <span class="text-[11px] px-2.5 py-0.5 rounded-full bg-accent-soft text-accent font-medium">${escapeHtml(workoutFuelTip)}</span>
+            </div>`;
+        })()}
       </section>
 
       <!-- #10 Weekly Consistency Strip -->
@@ -4349,7 +4484,15 @@ function renderMealsPrefs() {
       <div><label class="block text-xs font-semibold text-muted mb-1">Daily Calories${auto ? ' (auto)' : ''}</label><input id="nut-cal" type="number" value="${t.cal}" ${auto ? 'disabled' : ''} class="w-full px-3 py-2 rounded-xl text-sm ${auto ? 'opacity-70' : ''}" /></div>
       <div><label class="block text-xs font-semibold text-muted mb-1">Daily Protein g${auto ? ' (auto)' : ''}</label><input id="nut-pro" type="number" value="${t.protein}" ${auto ? 'disabled' : ''} class="w-full px-3 py-2 rounded-xl text-sm ${auto ? 'opacity-70' : ''}" /></div>
     </div>
-    <div class="p-3 rounded-xl surface-muted text-xs text-muted">Companion targets: <strong class="text-slate-700 dark:text-slate-200">${t.carbs}g carbs</strong> · <strong class="text-slate-700 dark:text-slate-200">${t.fat}g fat</strong> · <strong class="text-slate-700 dark:text-slate-200">${t.fiber}g fiber</strong>.</div>
+    ${(() => {
+      const mp = getRelevantMacrosForGoal(gKey);
+      const mapLbl = { cal: `${t.cal} kcal`, protein: `${t.protein}g protein`, carbs: `${t.carbs}g carbs`, fat: `${t.fat}g fat`, fiber: `${t.fiber}g fiber` };
+      return `<div class="p-3 rounded-xl surface-muted text-xs text-muted space-y-1.5">
+        <div>Active macros for this goal: <strong class="text-slate-700 dark:text-slate-200">${mp.all.map(k => mapLbl[k]).join(' · ')}</strong></div>
+        <div class="text-[11px]">${escapeHtml(mp.why)}</div>
+        <label class="inline-flex items-center gap-1.5 text-[11px] pt-1 cursor-pointer"><input id="nut-show-all-macros" type="checkbox" ${state.showAllMacros ? 'checked' : ''} class="rounded" /><span>Show all 5 macros instead</span></label>
+      </div>`;
+    })()}
     <div><label class="block text-xs font-semibold text-muted mb-1">Food Notes / Preferences</label><textarea id="nut-notes" rows="2" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.dietaryNotes)}</textarea></div>
     <p class="text-[11px] text-muted">Health note: Targets focus on energy, strength, and flexibility. Avoid setting calories below ~1,200–1,500 kcal/day without guidance from a clinician or registered dietitian.</p>
     <button id="save-nut-prefs" class="px-5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Save Preferences</button>
@@ -4835,6 +4978,10 @@ function bindMeals() {
   });
   document.querySelectorAll('[data-tg]').forEach(cb => cb.addEventListener('change', () => { const g = state.groceries.find(x => x.id === cb.dataset.tg); if (g) { g.done = cb.checked; saveState(); render(); } }));
   document.querySelectorAll('[data-dg]').forEach(b => b.addEventListener('click', () => { state.groceries = state.groceries.filter(x => x.id !== b.dataset.dg); saveState(); render(); }));
+  document.getElementById('nut-show-all-macros')?.addEventListener('change', e => {
+    state.showAllMacros = !!e.target.checked;
+    saveState(); render();
+  });
   document.getElementById('nut-auto-sync')?.addEventListener('change', e => {
     state.nutritionAutoSync = !!e.target.checked;
     if (state.nutritionAutoSync) syncNutritionFromBodyGoals();
@@ -5992,29 +6139,30 @@ function bindWorkout() {
 }
 
 /* -------------------------------- SCHOOL -------------------------------- */
+// Grounded in Retrieval Practice (Roediger & Karpicke 2006) & Distributed Practice (Dunlosky et al. 2013)
 function autoBreakAssignment(a) {
   const t = (a.title || '').toLowerCase();
   if (/exam|quiz|test|midterm|final/.test(t)) {
     return [
-      { text: 'List key topics & study guide items (15m)', done: false },
-      { text: 'Review class notes & highlight weak spots (20m)', done: false },
-      { text: 'Do 10 practice questions / flashcards (20m)', done: false },
-      { text: 'Quick final recap before exam (15m)', done: false }
+      { text: 'Map core concepts & turn headings into self-test questions (15m)', done: false },
+      { text: 'Active recall: answer questions closed-book, then check gaps (20m)', done: false },
+      { text: 'Interleaved practice: mix 10 problems/flashcards on weak spots (20m)', done: false },
+      { text: 'Spaced next-day retrieval check before exam (15m)', done: false }
     ];
   }
   if (/paper|essay|review|summary|reflection|report/.test(t)) {
     return [
-      { text: 'Read prompt & jot 3 bullet takeaways (10m)', done: false },
-      { text: 'Pull key quotes or sources (20m)', done: false },
-      { text: 'Draft rough outline / body paragraphs (25m)', done: false },
-      { text: 'Quick read-aloud edit & submit (15m)', done: false }
+      { text: 'Deconstruct rubric criteria & draft a 1-sentence thesis (10m)', done: false },
+      { text: 'Gather peer-reviewed sources & map 1 claim per section (20m)', done: false },
+      { text: 'Write rough draft without editing (lowers perfectionism friction, 25m)', done: false },
+      { text: 'Check against rubric criteria, read aloud & submit (15m)', done: false }
     ];
   }
   return [
-    { text: 'Open prompt & gather what you need (10m)', done: false },
-    { text: 'Complete first half / rough draft (20m)', done: false },
-    { text: 'Finish remaining section & double-check (20m)', done: false },
-    { text: 'Submit & check off (5m)', done: false }
+    { text: 'Behavioral activation: open prompt & set up workspace (5–10m)', done: false },
+    { text: 'Complete first half in one focused time-box (20m)', done: false },
+    { text: 'Finish remaining items & verify against instructions (20m)', done: false },
+    { text: 'Final check & submit (5m)', done: false }
   ];
 }
 
@@ -6189,6 +6337,7 @@ function viewSchool() {
         <div class="flex flex-wrap items-center gap-1.5">
           <button data-sc-course="all" class="px-3 py-1 rounded-full text-[11px] font-semibold ${filter === 'all' ? 'bg-accent text-white' : 'surface-muted text-muted'}">All</button>
           ${state.courses.map(c => `<button data-sc-course="${c.id}" class="px-3 py-1 rounded-full text-[11px] font-semibold ${filter === c.id ? 'bg-accent text-white' : 'surface-muted text-muted'}">${escapeHtml(c.code)}</button>`).join('')}
+          <button type="button" id="btn-paste-rubric" class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-accent text-white inline-flex items-center gap-1"><i data-lucide="sparkles" class="w-3 h-3"></i>Paste Rubric</button>
           <button type="button" id="btn-manage-courses" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border border-theme surface-muted text-accent">+ Edit Courses</button>
         </div>
       </div>
@@ -6275,6 +6424,248 @@ function viewSchool() {
 }
 
 const COURSE_COLORS = ['#3b6e8c', '#4d8b7a', '#b57c4b', '#8a6b9e', '#b5655b', '#4f7cac'];
+function parseDateFromText(txt) {
+  if (!txt) return '';
+  const s = String(txt);
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  const toIso = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+  // YYYY-MM-DD
+  let m = s.match(/\b(20\d{2})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b/);
+  if (m) return toIso(Number(m[1]), Number(m[2]), Number(m[3]));
+
+  // Month DD, YYYY or Month DD
+  const months = { jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4, may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12 };
+  m = s.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(20\d{2}))?/i);
+  if (m) {
+    const mon = months[m[1].toLowerCase()];
+    const day = Number(m[2]);
+    let yr = m[3] ? Number(m[3]) : now.getFullYear();
+    if (!m[3]) {
+      const cand = new Date(yr, mon - 1, day);
+      if (cand.getTime() < now.getTime() - 45 * 86400000) yr += 1;
+    }
+    return toIso(yr, mon, day);
+  }
+
+  // MM/DD/YYYY or MM/DD
+  m = s.match(/\b(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])(?:\/(\d{2,4}))?\b/);
+  if (m) {
+    const mon = Number(m[1]);
+    const day = Number(m[2]);
+    let yr = now.getFullYear();
+    if (m[3]) yr = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+    return toIso(yr, mon, day);
+  }
+
+  // Relative weekday ("Due Sunday", "by Friday")
+  const wdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+  m = s.match(/(?:due|by|on)\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i);
+  if (m) {
+    const target = wdays.indexOf(m[1].toLowerCase());
+    let delta = (target - now.getDay() + 7) % 7;
+    if (delta === 0) delta = 7;
+    return defaultDueDateIso(delta);
+  }
+  return '';
+}
+
+function detectAssignType(txt) {
+  const s = String(txt || '').toLowerCase();
+  if (/\b(exam|midterm|final|quiz|test)\b/.test(s)) return 'Exam';
+  if (/\b(discussion|forum|post|reply|peer response)\b/.test(s)) return 'Discussion';
+  if (/\b(lab|experiment|practicum)\b/.test(s)) return 'Lab';
+  if (/\b(project|presentation|deck|capstone|proposal|prototype)\b/.test(s)) return 'Project';
+  if (/\b(paper|essay|literature review|reflection|case study|report|summary|memo)\b/.test(s)) return 'Paper';
+  return 'Assignment';
+}
+
+function parseRubricOrSyllabus(rawText, fallbackCourseId) {
+  const clean = String(rawText || '').replace(/\r/g, '').trim();
+  if (!clean) return [];
+  const lines = clean.split('\n').map(l => l.trim()).filter(Boolean);
+
+  // Detect course code match from existing courses
+  const matchCourse = (txt) => {
+    const low = txt.toLowerCase();
+    for (const c of (state.courses || [])) {
+      if (c.code && low.includes(c.code.toLowerCase())) return c.id;
+      if (c.name && c.name.length > 3 && low.includes(c.name.toLowerCase())) return c.id;
+    }
+    return fallbackCourseId || state.courses?.[0]?.id || '';
+  };
+
+  // Check if this is a multi-item syllabus list (2+ lines each containing a date)
+  const datedLines = lines.filter(l => parseDateFromText(l) && l.length >= 8 && l.length <= 180 && !/^[-•*]\s*(criteria|rubric|points|grading)/i.test(l));
+  const looksLikeSyllabusList = datedLines.length >= 2 && datedLines.length >= Math.floor(lines.length * 0.45);
+
+  if (looksLikeSyllabusList) {
+    return datedLines.slice(0, 12).map((line, i) => {
+      const dueDate = parseDateFromText(line) || defaultDueDateIso(3 + i * 2);
+      const wtM = line.match(/(\d{1,3})\s*(?:%|pts?|points?)/i);
+      const title = line
+        .replace(/\(?\s*\b(?:due|by)\b.*$/i, '')
+        .replace(/\b(20\d{2}-\d{1,2}-\d{1,2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\b/g, '')
+        .replace(/\(?\s*\d{1,3}\s*(?:%|pts?|points?)\s*\)?/gi, '')
+        .replace(/[\s\-–:|•(\[,]+$/, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim() || line.slice(0, 80);
+      const type = detectAssignType(line);
+      return {
+        title: title.slice(0, 100),
+        courseId: matchCourse(line + ' ' + clean.slice(0, 120)),
+        type,
+        priority: (type === 'Exam' || type === 'Project' || type === 'Paper') ? 'High' : 'Normal',
+        dueDate,
+        estHours: type === 'Exam' ? 4 : type === 'Paper' || type === 'Project' ? 3 : 1.5,
+        weight: wtM ? wtM[1] : '',
+        steps: autoBreakAssignment({ title }),
+        notes: line
+      };
+    });
+  }
+
+  // Otherwise parse as a single detailed assignment / rubric prompt
+  const titleLine = lines.find(l => l.length >= 4 && !/^(due|points|weight|rubric|instructions|overview|criteria):?$/i.test(l)) || 'New Assignment';
+  const title = titleLine.replace(/^(assignment|prompt|rubric|title)\s*[:\-–]\s*/i, '').slice(0, 110);
+  const dueDate = parseDateFromText(clean) || defaultDueDateIso(4);
+  const type = detectAssignType(clean);
+
+  // Extract weight or points
+  const pctM = clean.match(/(\d{1,2})\s*%/);
+  const ptsM = clean.match(/(\d{1,4})\s*(?:pts|points)\b/i);
+  const weight = pctM ? pctM[1] : (ptsM ? `${ptsM[1]} pts` : '');
+
+  // Extract rubric criteria / bullet deliverables as micro-steps
+  const stepLines = [];
+  for (let i = 1; i < lines.length; i++) {
+    const l = lines[i];
+    const isBullet = /^([\-•*▪▸]|\d+[.)]|[a-z][.)]|criterion\s*\d+|part\s*\d+|step\s*\d+)/i.test(l);
+    if (isBullet) {
+      const cleaned = l.replace(/^([\-•*▪▸]|\d+[.)]|[a-z][.)])\s*/i, '').trim();
+      if (cleaned.length >= 6 && cleaned.length <= 160 && !stepLines.includes(cleaned)) {
+        stepLines.push(cleaned);
+      }
+    }
+    if (stepLines.length >= 8) break;
+  }
+
+  const pageM = clean.match(/(\d{1,2})(?:\s*[–-]\s*(\d{1,2}))?\s*pages?\b/i);
+  let estHours = type === 'Exam' ? 4 : type === 'Paper' || type === 'Project' ? 3.5 : type === 'Discussion' ? 1 : 2;
+  if (pageM) estHours = Math.max(2, Math.min(12, Math.round((Number(pageM[2] || pageM[1]) * 0.75) * 2) / 2));
+  else if (stepLines.length >= 5) estHours = Math.max(estHours, 3);
+
+  const highPrio = type === 'Exam' || type === 'Project' || (pctM && Number(pctM[1]) >= 15) || (ptsM && Number(ptsM[1]) >= 100);
+
+  return [{
+    title,
+    courseId: matchCourse(clean),
+    type,
+    priority: highPrio ? 'High' : 'Normal',
+    dueDate,
+    estHours,
+    weight,
+    steps: stepLines.length ? stepLines.map(text => ({ text, done: false })) : autoBreakAssignment({ title }),
+    notes: clean.slice(0, 1200)
+  }];
+}
+
+function openRubricImportModal() {
+  let parsedItems = [];
+  let rawDraft = '';
+  let defaultCourse = (state.schoolFilter && state.schoolFilter !== 'all') ? state.schoolFilter : (state.courses?.[0]?.id || '');
+
+  const renderModal = () => {
+    openDetailModal('Paste Rubric or Syllabus', `
+      <div class="space-y-3">
+        <p class="text-xs text-muted">Copy &amp; paste an assignment prompt, rubric criteria, or a syllabus list with due dates. Aviva extracts the title, due date, weight, and micro-steps offline.</p>
+        <div class="flex items-center gap-2 text-xs">
+          <label class="text-muted shrink-0">Default course:</label>
+          <select id="rubric-course" class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold">
+            ${state.courses.map(c => `<option value="${c.id}" ${defaultCourse === c.id ? 'selected' : ''}>${escapeHtml(c.code)}${c.name ? ` — ${escapeHtml(c.name)}` : ''}</option>`).join('')}
+          </select>
+        </div>
+        <textarea id="rubric-text" rows="5" placeholder="Paste your rubric, assignment instructions, or syllabus schedule here..." class="w-full px-3 py-2 rounded-xl text-xs">${escapeHtml(rawDraft)}</textarea>
+        <div class="flex justify-end">
+          <button type="button" id="rubric-parse-btn" class="px-4 py-2 rounded-xl text-xs font-semibold bg-accent text-white">Extract Assignments</button>
+        </div>
+        ${parsedItems.length ? `
+          <div class="pt-3 border-t border-theme space-y-2.5">
+            <div class="text-xs font-bold">Preview (${parsedItems.length} ${parsedItems.length === 1 ? 'item' : 'items'})</div>
+            <div class="max-h-56 overflow-y-auto space-y-2">
+              ${parsedItems.map((it, idx) => `
+                <div class="p-2.5 rounded-xl surface-muted space-y-1.5 text-xs">
+                  <div class="flex items-center gap-2">
+                    <input type="checkbox" data-rp-keep="${idx}" checked class="rounded" />
+                    <input type="text" data-rp-title="${idx}" value="${escapeHtml(it.title)}" class="flex-1 min-w-0 px-2 py-1 rounded-lg text-xs font-semibold" />
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <input type="date" data-rp-date="${idx}" value="${escapeHtml(it.dueDate)}" class="px-2 py-0.5 rounded-lg text-[11px]" />
+                    <span class="px-2 py-0.5 rounded-full bg-accent-soft text-accent font-semibold">${escapeHtml(it.type)}</span>
+                    <span class="text-muted">${it.estHours}h · ${it.steps.length} steps${it.weight ? ` · ${escapeHtml(it.weight)}` : ''}</span>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+            <button type="button" id="rubric-save-btn" class="w-full py-2.5 rounded-xl text-xs font-semibold bg-sage-500 text-white">Add ${parsedItems.length} to School</button>
+          </div>
+        ` : ''}
+      </div>
+    `);
+
+    document.getElementById('rubric-course')?.addEventListener('change', e => { defaultCourse = e.target.value; });
+    document.getElementById('rubric-parse-btn')?.addEventListener('click', () => {
+      rawDraft = document.getElementById('rubric-text')?.value || '';
+      parsedItems = parseRubricOrSyllabus(rawDraft, defaultCourse);
+      if (!parsedItems.length) { showToast('Paste some rubric or syllabus text first.'); return; }
+      renderModal();
+    });
+    document.querySelectorAll('[data-rp-title]').forEach(inp => inp.addEventListener('input', () => {
+      const idx = Number(inp.dataset.rpTitle);
+      if (parsedItems[idx]) parsedItems[idx].title = inp.value;
+    }));
+    document.querySelectorAll('[data-rp-date]').forEach(inp => inp.addEventListener('change', () => {
+      const idx = Number(inp.dataset.rpDate);
+      if (parsedItems[idx] && inp.value) parsedItems[idx].dueDate = inp.value;
+    }));
+    document.getElementById('rubric-save-btn')?.addEventListener('click', () => {
+      let added = 0;
+      parsedItems.forEach((it, idx) => {
+        const keep = document.querySelector(`[data-rp-keep="${idx}"]`)?.checked !== false;
+        if (!keep || !it.title.trim()) return;
+        const a = {
+          id: 'a-' + Date.now() + '-' + idx,
+          courseId: it.courseId || defaultCourse,
+          title: it.title.trim(),
+          type: it.type,
+          priority: it.priority,
+          dueDate: it.dueDate,
+          dueDays: getAssignDueDays({ dueDate: it.dueDate }),
+          estHours: it.estHours,
+          weight: it.weight,
+          grade: '',
+          progress: 0,
+          status: 'Not Started',
+          isExam: it.type === 'Exam',
+          steps: it.steps,
+          notes: it.notes
+        };
+        state.assignments.unshift(a);
+        added++;
+      });
+      if (added > 0) {
+        state.schoolStatusView = 'active';
+        addXP(added * 5, `Imported ${added} assignment${added > 1 ? 's' : ''} from rubric!`);
+        closeDetailModal();
+        render();
+      }
+    });
+  };
+
+  renderModal();
+}
+
 function openCoursesManager() {
   const renderBody = () => `
     <div class="space-y-3">
@@ -6337,6 +6728,7 @@ function openCoursesManager() {
 }
 
 function bindSchool() {
+  document.getElementById('btn-paste-rubric')?.addEventListener('click', openRubricImportModal);
   document.getElementById('btn-manage-courses')?.addEventListener('click', openCoursesManager);
   document.querySelectorAll('[data-sc-course]').forEach(b => b.addEventListener('click', () => {
     state.schoolFilter = b.dataset.scCourse; saveState(); render();
@@ -6540,9 +6932,9 @@ function bindSchool() {
 
 let breathInterval = null, breathRunning = false, breathPhaseIdx = 0, breathSecLeft = 0, breathCycles = 0;
 const BREATH_PATTERNS = {
-  box: { label: 'Box (4-4-4-4)', steps: [['Inhale', 4, 1.18], ['Hold', 4, 1.18], ['Exhale', 4, 0.86], ['Hold', 4, 0.86]] },
-  '478': { label: '4-7-8 Calm', steps: [['Inhale', 4, 1.18], ['Hold', 7, 1.18], ['Exhale', 8, 0.86]] },
-  sigh: { label: 'Physiological Sigh', steps: [['Inhale', 2, 1.10], ['Top-up Inhale', 1, 1.22], ['Long Exhale', 5, 0.84]] }
+  sigh: { label: 'Physiological Sigh', science: 'Balban et al. (2023, Cell Reports Medicine RCT): double nasal inhale + long exhale rapidly slows heart rate & reduces acute stress.', steps: [['Inhale', 2, 1.10], ['Top-up Inhale', 1, 1.22], ['Long Exhale', 5, 0.84]] },
+  box: { label: 'Box (4-4-4-4)', science: 'Zaccaro et al. (2018): paced slow breathing (~4–6 breaths/min) stabilizes HRV and autonomic arousal.', steps: [['Inhale', 4, 1.18], ['Hold', 4, 1.18], ['Exhale', 4, 0.86], ['Hold', 4, 0.86]] },
+  '478': { label: '4-7-8 Calm', science: 'Zaccaro et al. (2018): prolonged exhale phase activates baroreflex and parasympathetic vagal tone.', steps: [['Inhale', 4, 1.18], ['Hold', 7, 1.18], ['Exhale', 8, 0.86]] }
 };
 const WB_PROMPTS = [
   'What worked today, even if tiny? What drained energy?',
@@ -6611,7 +7003,7 @@ function viewFocus() {
   return `
     <div class="space-y-5">
       <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div><h2 class="text-2xl font-bold tracking-tight">Focus & Calm</h2><p class="text-sm text-muted">Timer, body doubling, breathing, RSD reset, workbook &amp; cycle sync.</p></div>
+        <div><h2 class="text-2xl font-bold tracking-tight">Focus & Calm</h2><p class="text-sm text-muted">Evidence-based timer, ambient noise, cyclic sighing, CBT/DBT reset &amp; symptom tracking. <button type="button" data-open-evidence="ADHD" class="text-accent font-semibold hover:underline">Science</button></p></div>
         ${subTabs([['focus', 'Focus Timer'], ['reset', 'Breathe & RSD'], ['workbook', 'Workbook'], ['cycle', 'Cycle']], sub, 'data-foc-sub')}
       </div>
       ${sub === 'focus' ? renderWelFocus(false) : sub === 'reset' ? renderWelReset() : sub === 'workbook' ? renderWelWorkbook() : renderWelCycle()}
@@ -6787,8 +7179,13 @@ function renderWelReset() {
         <span id="breath-cycles" class="text-xs text-muted">${breathCycles} cycle${breathCycles === 1 ? '' : 's'}</span>
       </div>
       <p class="text-[11px] text-muted mt-3">${pat.steps.map(st => `${st[0]} ${st[1]}s`).join(' · ')}</p>
+      ${pat.science ? `<p class="text-[10px] text-muted mt-1.5 max-w-xs leading-snug">${escapeHtml(pat.science)}</p>` : ''}
     </section>
-    <section class="card p-6 space-y-3"><h3 class="text-base font-bold">RSD / Emotional Reset</h3><input id="rsd-f" type="text" value="${escapeHtml(state.rsdState.feeling)}" placeholder="1. What are you feeling?" class="w-full px-3 py-2 rounded-xl text-sm" /><textarea id="rsd-t" rows="2" placeholder="2. What story is your brain telling?" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.rsdState.thought)}</textarea><textarea id="rsd-r" rows="2" placeholder="3. A kinder, grounded possibility" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.rsdState.reframe)}</textarea><button id="rsd-save" class="w-full py-2.5 rounded-xl text-sm font-semibold bg-plum-500 text-white">Save Reset to History (+15 XP)</button></section>
+    <section class="card p-6 space-y-3">
+      <div>
+        <h3 class="text-base font-bold">RSD / Emotional Reset</h3>
+        <p class="text-[11px] text-muted mt-0.5">Affect Labeling (Lieberman et al., 2007) + CBT Cognitive Reappraisal &amp; DBT "Check the Facts".</p>
+      </div><input id="rsd-f" type="text" value="${escapeHtml(state.rsdState.feeling)}" placeholder="1. What are you feeling?" class="w-full px-3 py-2 rounded-xl text-sm" /><textarea id="rsd-t" rows="2" placeholder="2. What story is your brain telling?" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.rsdState.thought)}</textarea><textarea id="rsd-r" rows="2" placeholder="3. A kinder, grounded possibility" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.rsdState.reframe)}</textarea><button id="rsd-save" class="w-full py-2.5 rounded-xl text-sm font-semibold bg-plum-500 text-white">Save Reset to History (+15 XP)</button></section>
   </div>`;
 }
 
@@ -6812,7 +7209,7 @@ function renderWelWorkbook() {
         <h3 class="text-base font-bold">Reflections (${shown.length})</h3>
         <div class="flex gap-1">${[['all', 'All'], ['RSD Reset', 'RSD'], ['Workbook', 'Workbook']].map(([k, lbl]) => `<button data-wb-filt="${k}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${filt === k ? 'bg-accent text-white' : 'surface-muted text-muted'}">${lbl}</button>`).join('')}</div>
       </div>
-      <div class="space-y-2 max-h-64 overflow-y-auto">${shown.length === 0 ? `<p class="text-xs text-muted">No entries match this filter yet.</p>` : shown.map(r => `<div class="p-3 rounded-xl surface-muted"><div class="flex justify-between items-center text-[11px] text-muted mb-1"><span class="font-semibold text-accent">${escapeHtml(r.type)}</span><div class="flex items-center gap-2"><span>${escapeHtml(r.date)}</span><button data-del-ref="${r.id}" class="hover:text-terra-500"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div></div><p class="text-xs leading-relaxed">${escapeHtml(r.text)}</p></div>`).join('')}</div>
+      <div class="space-y-2 max-h-64 overflow-y-auto">${shown.length === 0 ? `<p class="text-xs text-muted">No entries match this filter yet.</p>` : shown.map(r => { const rType = r.type || 'Reflection'; const rText = (r.text || r.content || r.note || r.body || r.summary || r.feeling || '').trim(); return `<div class="p-3 rounded-xl surface-muted"><div class="flex justify-between items-center text-[11px] text-muted mb-1"><span class="font-semibold text-accent">${escapeHtml(rType)}</span><div class="flex items-center gap-2"><span>${escapeHtml(r.date || '')}</span><button data-del-ref="${escapeHtml(r.id || '')}" class="hover:text-terra-500" title="Delete reflection"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div></div><p class="text-xs leading-relaxed ${rText ? '' : 'italic text-muted'}">${rText ? escapeHtml(rText) : '(No note text saved — imported date-only entry)'}</p></div>`; }).join('')}</div>
     </section>
     <details class="card lg:col-span-2">
       <summary class="px-5 py-3.5 flex items-center justify-between cursor-pointer list-none select-none text-sm font-bold">
@@ -6841,15 +7238,79 @@ function renderWelWorkbook() {
 }
 
 /* ---------------- APPLE HEALTH BRIDGE (On-Device Import & iOS Shortcut Sync) ---------------- */
-function computeCyclePhaseFromStart(startDateStr) {
-  const d = new Date(startDateStr);
-  if (isNaN(d.getTime())) return null;
-  const diffDays = Math.floor((Date.now() - d.getTime()) / 86400000);
-  const cycleDay = ((diffDays % 28) + 28) % 28 + 1;
-  if (cycleDay <= 5) return { phase: 'menstrual', cycleDay };
-  if (cycleDay <= 13) return { phase: 'follicular', cycleDay };
-  if (cycleDay <= 16) return { phase: 'ovulatory', cycleDay };
-  return { phase: 'luteal', cycleDay };
+const CYCLE_SYMPTOM_OPTIONS = ['Cramps', 'Fatigue', 'Brain Fog', 'Med Feels Weaker', 'Mood Dip', 'Headache', 'Good Energy'];
+
+function ensureCycleProfile() {
+  if (!state.cycleProfile || typeof state.cycleProfile !== 'object') {
+    state.cycleProfile = { lastPeriodStart: '', cycleLength: 28, periodLength: 5, periodStarts: [], todaySymptoms: [] };
+  }
+  if (!Array.isArray(state.cycleProfile.periodStarts)) state.cycleProfile.periodStarts = [];
+  if (!Array.isArray(state.cycleProfile.todaySymptoms)) state.cycleProfile.todaySymptoms = [];
+  return state.cycleProfile;
+}
+
+// ACOG / FIGO physiology: luteal phase averages ~14 days, so ovulation window centers around (cycleLength - 14)
+function computeCyclePhaseFromStart(startDateStr, cycleLen = 28, periodLen = 5) {
+  if (!startDateStr) return null;
+  const parts = String(startDateStr).slice(0, 10).split('-').map(Number);
+  const start = parts.length === 3 ? new Date(parts[0], parts[1] - 1, parts[2]) : new Date(startDateStr);
+  if (isNaN(start.getTime())) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const cLen = Math.max(21, Math.min(45, Number(cycleLen) || 28));
+  const pLen = Math.max(2, Math.min(10, Number(periodLen) || 5));
+  const diffDays = Math.floor((today - start) / 86400000);
+  if (diffDays < 0) return null;
+  const cycleDay = (diffDays % cLen) + 1;
+  const daysUntilNext = cLen - cycleDay + 1;
+  const ovulCenter = Math.max(pLen + 2, cLen - 14);
+  const ovulStart = Math.max(pLen + 1, ovulCenter - 1);
+  const ovulEnd = Math.min(cLen - 2, ovulCenter + 1);
+  let phase = 'luteal';
+  if (cycleDay <= pLen) phase = 'menstrual';
+  else if (cycleDay < ovulStart) phase = 'follicular';
+  else if (cycleDay <= ovulEnd) phase = 'ovulatory';
+  const isLateLuteal = phase === 'luteal' && daysUntilNext <= 5;
+  return { phase, cycleDay, cycleLength: cLen, periodLength: pLen, daysUntilNext, isLateLuteal };
+}
+
+function getEffectiveCycleLength() {
+  const cp = ensureCycleProfile();
+  const starts = [...new Set(cp.periodStarts.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort();
+  if (starts.length >= 2) {
+    const gaps = [];
+    for (let i = 1; i < starts.length; i++) {
+      const a = new Date(starts[i - 1] + 'T00:00:00');
+      const b = new Date(starts[i] + 'T00:00:00');
+      const g = Math.round((b - a) / 86400000);
+      if (g >= 21 && g <= 45) gaps.push(g);
+    }
+    if (gaps.length) {
+      const avg = Math.round(gaps.reduce((x, y) => x + y, 0) / gaps.length);
+      return { length: avg, isPersonalAvg: true, sampleCount: gaps.length };
+    }
+  }
+  return { length: Math.max(21, Math.min(45, Number(cp.cycleLength) || 28)), isPersonalAvg: false, sampleCount: 0 };
+}
+
+function getCycleStatus() {
+  const cp = ensureCycleProfile();
+  const eff = getEffectiveCycleLength();
+  const calc = cp.lastPeriodStart ? computeCyclePhaseFromStart(cp.lastPeriodStart, eff.length, cp.periodLength) : null;
+  if (calc) state.cyclePhase = calc.phase;
+  const activePhase = state.cyclePhase || (calc ? calc.phase : 'follicular');
+  const highFrictionSymptoms = (cp.todaySymptoms || []).filter(sym => ['Cramps', 'Fatigue', 'Brain Fog', 'Med Feels Weaker', 'Mood Dip', 'Headache'].includes(sym));
+  return {
+    configured: Boolean(calc),
+    phase: activePhase,
+    cycleDay: calc ? calc.cycleDay : null,
+    cycleLength: eff.length,
+    isPersonalAvg: eff.isPersonalAvg,
+    daysUntilNext: calc ? calc.daysUntilNext : null,
+    isLateLuteal: calc ? calc.isLateLuteal : false,
+    highFrictionSymptoms,
+    todaySymptoms: cp.todaySymptoms || []
+  };
 }
 
 function applyImportedBodyMetrics(entries, sourceLabel = 'Apple Health') {
@@ -6886,11 +7347,19 @@ function applyImportedCycleData(info, sourceLabel = 'Apple Health') {
   if (!info) return false;
   let phase = info.phase || '';
   let note = info.note || '';
-  if (!phase && info.periodStart) {
-    const calc = computeCyclePhaseFromStart(info.periodStart);
-    if (calc) {
+  if (info.periodStart) {
+    const cp = ensureCycleProfile();
+    const iso = String(info.periodStart).slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+      cp.lastPeriodStart = iso;
+      if (!cp.periodStarts.includes(iso)) cp.periodStarts.push(iso);
+      cp.periodStarts.sort();
+    }
+    const eff = getEffectiveCycleLength();
+    const calc = computeCyclePhaseFromStart(iso, eff.length, cp.periodLength);
+    if (calc && !phase) {
       phase = calc.phase;
-      note = note || `Synced from Apple Health (Day ${calc.cycleDay} of cycle)`;
+      note = note || `Synced from ${sourceLabel} (Day ${calc.cycleDay} of ${calc.cycleLength})`;
     }
   }
   if (!['menstrual', 'follicular', 'ovulatory', 'luteal'].includes(phase)) return false;
@@ -7384,25 +7853,106 @@ function bindAppleHealthHandlers(scope = 'body') {
 
 
 function renderWelCycle() {
+  // Grounded in ACOG/FIGO physiology, McNulty et al. (2020), Colenso-Semple et al. (2023), & Eng et al. (2024)
+  const cp = ensureCycleProfile();
+  const st = getCycleStatus();
   const phases = {
-    menstrual: { note: 'Rest & low-friction tasks.', mode: 'survival' },
-    follicular: { note: 'Rising energy — great for planning & new starts.', mode: 'standard' },
-    ovulatory: { note: 'Peak social & communication window.', mode: 'standard' },
-    luteal: { note: 'Protect bandwidth, focus on comfort & steady snacks.', mode: 'gentle' }
+    menstrual: { note: 'Track cramps, sleep, or fatigue—autoregulate workout RIR & task load to how you actually feel today.', mode: 'gentle' },
+    follicular: { note: 'Estrogen rises gradually. No rigid training rules required—use your normal RIR and energy check-in.', mode: 'standard' },
+    ovulatory: { note: 'Mid-cycle transition (est. around cycle length minus 14 days). Continue normal training & routines, adjusting only for personal symptoms.', mode: 'standard' },
+    luteal: { note: 'Late-luteal estrogen drops can increase ADHD friction or lower med effectiveness for some people (Eng et al., 2024)—extra scaffolding can help.', mode: 'gentle' }
   };
-  const cur = phases[state.cyclePhase] || phases.follicular;
+  const phaseKey = phases[st.phase] ? st.phase : 'follicular';
+  const cur = phases[phaseKey];
+  const recMode = st.highFrictionSymptoms.length >= 2 ? 'gentle' : cur.mode;
+  const phaseCap = phaseKey.charAt(0).toUpperCase() + phaseKey.slice(1);
+
   return `<div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
     <section class="card p-5 space-y-4">
-      <h3 class="text-base font-bold">Cycle-to-Energy Sync</h3>
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">${Object.keys(phases).map(p => `<button data-phase="${p}" class="py-2 rounded-xl text-xs font-semibold capitalize border ${state.cyclePhase === p ? 'bg-plum-500 text-white border-plum-500' : 'border-theme surface-muted'}">${p}</button>`).join('')}</div>
-      <p class="text-sm text-muted p-3 rounded-xl surface-muted">${cur.note}</p>
-      <button id="sync-cycle-mode" class="px-4 py-2 rounded-xl text-xs font-semibold bg-accent-soft text-accent">Sync All Tabs to ${state.cyclePhase.charAt(0).toUpperCase() + state.cyclePhase.slice(1)} (${SUPPORT_MODES[cur.mode].label})</button>
-      <textarea id="cycle-notes" rows="2" placeholder="Optional energy/symptom notes..." class="w-full p-3 rounded-xl text-sm">${escapeHtml(state.cycleNotes)}</textarea>
-      <button id="save-cycle" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Log Phase & Note</button>
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <h3 class="text-base font-bold">Cycle &amp; Symptom Autoregulation</h3>
+          <p class="text-[11px] text-muted mt-0.5">100% on-device. Log your last period start date to auto-track cycle day, estimate your next period, and pair symptoms with Workout &amp; Focus support.</p>
+        </div>
+        <button type="button" id="btn-period-today" class="px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-plum-500 text-white shrink-0 hover:opacity-90">Period Started Today</button>
+      </div>
+
+      <!-- Live Cycle Status -->
+      <div class="p-3.5 rounded-xl border ${st.configured ? 'border-plum-500/30 bg-plum-500/10' : 'border-theme surface-muted'} flex flex-wrap items-center justify-between gap-2">
+        ${st.configured ? `
+          <div>
+            <div class="text-sm font-bold">Day ${st.cycleDay} of ${st.cycleLength} · <span class="capitalize text-plum-600 dark:text-purple-300">${phaseCap}</span>${st.isLateLuteal ? ' <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-warm-500/20 text-warm-600 dark:text-amber-300 font-semibold ml-1">Late-Luteal Window</span>' : ''}</div>
+            <div class="text-[11px] text-muted mt-0.5">Next expected period in <strong>${st.daysUntilNext} day${st.daysUntilNext === 1 ? '' : 's'}</strong>${st.isPersonalAvg ? ' (using your personal average)' : ' (ACOG/FIGO estimate)'}</div>
+          </div>
+        ` : `
+          <div class="text-xs text-muted">Enter your <strong>Last Period Start Date</strong> below (or tap <strong>Period Started Today</strong>) so Aviva can automatically calculate your cycle day &amp; phase each day.</div>
+        `}
+      </div>
+
+      <!-- Period Date & Cycle Length Inputs -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div>
+          <label class="block text-[11px] font-semibold text-muted mb-1">Last Period Start</label>
+          <input id="cy-start-date" type="date" value="${escapeHtml(cp.lastPeriodStart || '')}" class="w-full px-2.5 py-1.5 rounded-xl text-xs" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-semibold text-muted mb-1">Cycle Length (days)</label>
+          <input id="cy-len" type="number" min="21" max="45" value="${cp.cycleLength || 28}" class="w-full px-2.5 py-1.5 rounded-xl text-xs" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-semibold text-muted mb-1">Period Length (days)</label>
+          <input id="cy-plen" type="number" min="2" max="10" value="${cp.periodLength || 5}" class="w-full px-2.5 py-1.5 rounded-xl text-xs" />
+        </div>
+      </div>
+
+      <!-- Manual Phase Override -->
+      <div>
+        <div class="text-[11px] font-semibold text-muted mb-1.5">Current Phase ${st.configured ? '(auto-calculated · tap to override)' : '(manual pick)'}</div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">${Object.keys(phases).map(p => `<button type="button" data-phase="${p}" class="py-2 rounded-xl text-xs font-semibold capitalize border ${phaseKey === p ? 'bg-plum-500 text-white border-plum-500' : 'border-theme surface-muted'}">${p}</button>`).join('')}</div>
+      </div>
+
+      <!-- Evidence-Based Symptom Check-In -->
+      <div>
+        <div class="text-[11px] font-semibold text-muted mb-1.5">Today's Symptoms (guides Workout RIR &amp; Support Mode)</div>
+        <div class="flex flex-wrap gap-1.5">
+          ${CYCLE_SYMPTOM_OPTIONS.map(sym => {
+            const on = (cp.todaySymptoms || []).includes(sym);
+            return `<button type="button" data-cy-sym="${escapeHtml(sym)}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${on ? 'bg-accent text-white border-transparent' : 'border-theme surface-muted text-muted'}">${on ? '✓ ' : ''}${escapeHtml(sym)}</button>`;
+          }).join('')}
+        </div>
+      </div>
+
+      <p class="text-xs text-muted p-3 rounded-xl surface-muted leading-relaxed">${cur.note}</p>
+      <textarea id="cycle-notes" rows="2" placeholder="Optional energy, sleep, or med effectiveness notes..." class="w-full p-3 rounded-xl text-sm">${escapeHtml(state.cycleNotes || '')}</textarea>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" id="save-cycle" class="px-4 py-2 rounded-xl text-xs font-semibold bg-accent text-white">Save Check-In</button>
+        <button type="button" id="sync-cycle-mode" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-accent-soft text-accent">Apply ${SUPPORT_MODES[recMode].label} Support Across Tabs</button>
+      </div>
     </section>
-    <section class="card p-5 space-y-2.5">
-      <h3 class="text-sm font-bold">Phase Log</h3>
-      <div class="space-y-2 max-h-56 overflow-y-auto">${(state.cycleLog || []).length === 0 ? `<p class="text-xs text-muted">No phase logs saved yet.</p>` : state.cycleLog.map(cl => `<div class="p-2.5 rounded-xl surface-muted text-xs"><div class="flex justify-between font-semibold capitalize mb-0.5"><span>${escapeHtml(cl.phase)}</span><span class="text-muted">${escapeHtml(cl.date)}</span></div>${cl.note ? `<div class="text-muted">${escapeHtml(cl.note)}</div>` : ''}</div>`).join('')}</div>
+
+    <section class="card p-5 space-y-3">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-bold">Cycle &amp; Symptom Log (${(state.cycleLog || []).length})</h3>
+        ${cp.periodStarts.length ? `<span class="text-[11px] text-muted">${cp.periodStarts.length} period${cp.periodStarts.length === 1 ? '' : 's'} tracked</span>` : ''}
+      </div>
+      <div class="space-y-2 max-h-64 overflow-y-auto">
+        ${(state.cycleLog || []).length === 0 ? `<p class="text-xs text-muted">No logs yet. Log your period start date or symptoms to build your personal pattern.</p>` : state.cycleLog.map((cl, idx) => `
+          <div class="p-2.5 rounded-xl surface-muted text-xs space-y-1">
+            <div class="flex justify-between items-center font-semibold capitalize">
+              <span>${escapeHtml(cl.phase || 'Log')}${cl.cycleDay ? ` · Day ${cl.cycleDay}` : ''}</span>
+              <div class="flex items-center gap-2 text-muted font-normal">
+                <span>${escapeHtml(cl.date || '')}</span>
+                <button type="button" data-del-cycle="${idx}" class="hover:text-terra-500" title="Delete entry"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+              </div>
+            </div>
+            ${Array.isArray(cl.symptoms) && cl.symptoms.length ? `<div class="flex flex-wrap gap-1">${cl.symptoms.map(sy => `<span class="px-1.5 py-0.5 rounded-md bg-accent-soft text-accent text-[10px] font-semibold">${escapeHtml(sy)}</span>`).join('')}</div>` : ''}
+            ${cl.note ? `<div class="text-muted">${escapeHtml(cl.note)}</div>` : ''}
+          </div>
+        `).join('')}
+      </div>
+      <div class="p-3 rounded-xl border border-theme text-[11px] text-muted leading-relaxed">
+        <strong>How this data is used:</strong> Stored locally on your device only. Your period start date calculates today's Cycle Day &amp; next expected period; logged symptoms (like cramps, fatigue, or brain fog) inform Workout readiness (suggesting 1–2 extra RIR) and optional Gentle Support Mode.
+      </div>
     </section>
     <div class="lg:col-span-2">${renderAppleHealthCard('cycle')}</div>
   </div>`;
@@ -7488,22 +8038,84 @@ function bindFocus() {
     render();
   }));
   bindAppleHealthHandlers('cycle');
+  const saveCycleDateInputs = () => {
+    const cp = ensureCycleProfile();
+    const dt = document.getElementById('cy-start-date')?.value || '';
+    const cLen = Number(document.getElementById('cy-len')?.value);
+    const pLen = Number(document.getElementById('cy-plen')?.value);
+    if (dt && /^\d{4}-\d{2}-\d{2}$/.test(dt)) {
+      cp.lastPeriodStart = dt;
+      if (!cp.periodStarts.includes(dt)) { cp.periodStarts.push(dt); cp.periodStarts.sort(); }
+    }
+    if (cLen >= 21 && cLen <= 45) cp.cycleLength = Math.round(cLen);
+    if (pLen >= 2 && pLen <= 10) cp.periodLength = Math.round(pLen);
+    const st = getCycleStatus();
+    state.cyclePhase = st.phase;
+    saveState();
+    render();
+  };
+  document.getElementById('cy-start-date')?.addEventListener('change', saveCycleDateInputs);
+  document.getElementById('cy-len')?.addEventListener('change', saveCycleDateInputs);
+  document.getElementById('cy-plen')?.addEventListener('change', saveCycleDateInputs);
+  document.getElementById('btn-period-today')?.addEventListener('click', () => {
+    const cp = ensureCycleProfile();
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    cp.lastPeriodStart = todayIso;
+    if (!cp.periodStarts.includes(todayIso)) { cp.periodStarts.push(todayIso); cp.periodStarts.sort(); }
+    state.cyclePhase = 'menstrual';
+    if (!Array.isArray(state.cycleLog)) state.cycleLog = [];
+    state.cycleLog.unshift({ date: now.toLocaleDateString(), phase: 'menstrual', cycleDay: 1, symptoms: [...(cp.todaySymptoms || [])], note: 'Period started' });
+    saveState();
+    showToast('Period start logged for today (Day 1).');
+    render();
+  });
+  document.querySelectorAll('[data-cy-sym]').forEach(b => b.addEventListener('click', () => {
+    const cp = ensureCycleProfile();
+    const sym = b.dataset.cySym;
+    if (cp.todaySymptoms.includes(sym)) cp.todaySymptoms = cp.todaySymptoms.filter(x => x !== sym);
+    else cp.todaySymptoms.push(sym);
+    const highFriction = cp.todaySymptoms.filter(x => ['Cramps', 'Fatigue', 'Brain Fog', 'Med Feels Weaker', 'Mood Dip', 'Headache'].includes(x));
+    if (highFriction.length >= 2) state.workoutCheckinMood = 'Low Battery';
+    else if (cp.todaySymptoms.includes('Good Energy') && highFriction.length === 0) state.workoutCheckinMood = 'Ready';
+    saveState();
+    render();
+  }));
   document.querySelectorAll('[data-phase]').forEach(b => b.addEventListener('click', () => { state.cyclePhase = b.dataset.phase; saveState(); render(); }));
   document.getElementById('sync-cycle-mode')?.addEventListener('click', () => {
-    const map = { menstrual: 'survival', follicular: 'standard', ovulatory: 'standard', luteal: 'gentle' };
-    state.supportMode = map[state.cyclePhase] || 'standard';
-    if (state.cyclePhase === 'menstrual') state.workoutCheckinMood = 'Low Battery';
-    else if (state.cyclePhase === 'ovulatory' || state.cyclePhase === 'follicular') state.workoutCheckinMood = 'Ready';
+    const st = getCycleStatus();
+    const map = { menstrual: 'gentle', follicular: 'standard', ovulatory: 'standard', luteal: 'gentle' };
+    state.supportMode = st.highFrictionSymptoms.length >= 2 ? 'gentle' : (map[st.phase] || 'standard');
+    if (st.highFrictionSymptoms.length >= 1) state.workoutCheckinMood = 'Low Battery';
+    else if (st.phase === 'ovulatory' || st.phase === 'follicular') state.workoutCheckinMood = 'Ready';
     saveState();
-    showToast(`All tabs synced to ${state.cyclePhase || 'follicular'} (${SUPPORT_MODES[state.supportMode].label} mode).`);
+    showToast(`Applied ${SUPPORT_MODES[state.supportMode].label} support across tabs.`);
     render();
   });
   document.getElementById('save-cycle')?.addEventListener('click', () => {
-    state.cycleNotes = document.getElementById('cycle-notes').value.trim();
-    if (!state.cycleLog) state.cycleLog = [];
-    state.cycleLog.unshift({ date: new Date().toLocaleDateString(), phase: state.cyclePhase, note: state.cycleNotes });
-    addXP(5, 'Phase logged'); render();
+    const cp = ensureCycleProfile();
+    const st = getCycleStatus();
+    state.cycleNotes = document.getElementById('cycle-notes')?.value.trim() || '';
+    if (!Array.isArray(state.cycleLog)) state.cycleLog = [];
+    state.cycleLog.unshift({
+      date: new Date().toLocaleDateString(),
+      phase: st.phase,
+      cycleDay: st.cycleDay,
+      symptoms: [...(cp.todaySymptoms || [])],
+      note: state.cycleNotes
+    });
+    state.cycleNotes = '';
+    saveState();
+    addXP(5, 'Cycle check-in logged');
+    render();
   });
+  document.querySelectorAll('[data-del-cycle]').forEach(b => b.addEventListener('click', () => {
+    const idx = Number(b.dataset.delCycle);
+    if (!Array.isArray(state.cycleLog) || idx < 0 || idx >= state.cycleLog.length) return;
+    state.cycleLog.splice(idx, 1);
+    saveState();
+    render();
+  }));
 }
 
 /* -------------------------------- PROGRESS -------------------------------- */
@@ -7570,7 +8182,7 @@ function viewYou() {
   return `
     <div class="space-y-5">
       <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div><h2 class="text-2xl font-bold tracking-tight">You & Aviva Coach</h2><p class="text-sm text-muted">AI companion, calibration, themes, accessibility & backups.</p></div>
+        <div class="flex flex-wrap items-center gap-2"><div><h2 class="text-2xl font-bold tracking-tight">You & Aviva Coach</h2><p class="text-sm text-muted">AI companion, calibration, evidence basis, themes &amp; backups.</p></div><button type="button" data-open-evidence="" class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-accent-soft text-accent hover:opacity-85 inline-flex items-center gap-1"><i data-lucide="book-open" class="w-3 h-3"></i>Evidence &amp; Science</button></div>
         ${subTabs([['coach', 'Coach Chat'], ['calibration', 'Calibration'], ['badges', 'Achievements'], ['settings', 'Settings & Theme']], sub, 'data-you-sub')}
       </div>
       ${sub === 'coach' ? renderYouCoach() : sub === 'calibration' ? renderYouCal() : sub === 'badges' ? renderPgAch() : renderYouSettings()}
@@ -7838,3 +8450,5 @@ hydrateFromDurableStore().then(() => {
     setTimeout(() => openOnboardingWizard(1), 120);
   }
 });
+
+document.addEventListener('click', (e) => { const btn = e.target.closest && e.target.closest('[data-open-evidence]'); if (btn) { e.preventDefault(); openEvidenceModal(btn.dataset.openEvidence || ''); } });
