@@ -408,7 +408,7 @@ const DEFAULT_STATE = {
   rsdState: { feeling: '', thought: '', reframe: '' },
   cyclePhase: 'follicular',
   cycleNotes: '',
-  appleHealthSync: { lastBody: '', lastCycle: '', source: '' },
+  appleHealthSync: { lastBody: '', lastCycle: '', lastFood: '', source: '', foodSummary: null },
   reflections: [
     { id: 'ref1', date: new Date().toLocaleDateString(), type: 'Check-In', text: 'Starting with one tiny win lowers overwhelm way faster than forcing a huge plan.' }
   ],
@@ -417,48 +417,204 @@ const DEFAULT_STATE = {
   ]
 };
 
+const LEGACY_STORAGE_KEYS = ['aviva_adhd_coach_full_v2', 'aviva_adhd_coach_full_v1', 'aviva_state'];
+
+function isPlainObj(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function mergePlainObj(base, patch) {
+  const out = { ...(isPlainObj(base) ? base : {}) };
+  if (!isPlainObj(patch)) return out;
+  Object.keys(patch).forEach(k => {
+    if (patch[k] !== undefined && patch[k] !== null) out[k] = patch[k];
+  });
+  return out;
+}
+
+const KNOWN_STATE_KEYS = new Set([
+  ...Object.keys(DEFAULT_STATE),
+  'avivaBackupVersion', 'exportedAt', 'profile', 'mode', 'energyLevel', 'ndProfile',
+  'shifts', 'schedule', 'workouts', 'name', 'pronouns', 'ageBracket', 'lifeStage',
+  'tracksCycle', 'activityLevel', 'sensoryPref', 'brainType', 'coachingStyle',
+  'theme', 'darkMode', 'autoTheme', 'reducedMotion', 'fontSize', 'goalKey', 'equipment'
+]);
+
+function unwrapStatePayload(raw) {
+  if (!isPlainObj(raw)) return null;
+  const wrapperKeys = ['state', 'data', 'backup', 'aviva', 'appState', 'payload'];
+  for (const wk of wrapperKeys) {
+    if (isPlainObj(raw[wk])) {
+      const innerKeys = Object.keys(raw[wk]).filter(k => KNOWN_STATE_KEYS.has(k));
+      if (innerKeys.length > 0) return raw[wk];
+    }
+  }
+  return raw;
+}
+
+function normalizeAndMergeState(rawInput, baseState, opts = {}) {
+  const isImport = !!opts.isImport;
+  const unwrapped = unwrapStatePayload(rawInput);
+  if (!isPlainObj(unwrapped)) return { ok: false, reason: 'not_object' };
+
+  const recognizedKeys = Object.keys(unwrapped).filter(k => KNOWN_STATE_KEYS.has(k));
+  if (isImport && recognizedKeys.length === 0) {
+    return { ok: false, reason: 'unrecognized' };
+  }
+
+  const p = { ...unwrapped };
+
+  // Migrate legacy / flat profile shapes without losing data
+  const profileObj = isPlainObj(p.profile) ? p.profile : null;
+  if (profileObj && !isPlainObj(p.user)) {
+    const userFromProfile = {};
+    ['name', 'brainType', 'coachingStyle', 'theme', 'darkMode', 'autoTheme', 'reducedMotion', 'medCheck', 'sleepGoalHrs', 'notificationsEnabled', 'fontSize'].forEach(k => {
+      if (profileObj[k] !== undefined && profileObj[k] !== null) userFromProfile[k] = profileObj[k];
+    });
+    if (Object.keys(userFromProfile).length) p.user = userFromProfile;
+    const demoFromProfile = {};
+    ['ageBracket', 'pronouns', 'lifeStage', 'tracksCycle', 'activityLevel', 'sensoryPref'].forEach(k => {
+      if (profileObj[k] !== undefined && profileObj[k] !== null) demoFromProfile[k] = profileObj[k];
+    });
+    if (Object.keys(demoFromProfile).length && !isPlainObj(p.demographics)) p.demographics = demoFromProfile;
+    if (isPlainObj(profileObj.fitnessPrefs) && !isPlainObj(p.fitnessPrefs)) p.fitnessPrefs = profileObj.fitnessPrefs;
+    if (Array.isArray(profileObj.ndProfiles) && !Array.isArray(p.ndProfiles)) p.ndProfiles = profileObj.ndProfiles;
+  }
+
+  // Lift flat top-level profile keys if user/demographics/fitnessPrefs weren't nested
+  const flatUser = {};
+  ['name', 'brainType', 'coachingStyle', 'theme', 'darkMode', 'autoTheme', 'reducedMotion', 'medCheck', 'sleepGoalHrs', 'notificationsEnabled', 'fontSize'].forEach(k => {
+    if (p[k] !== undefined && p[k] !== null) flatUser[k] = p[k];
+  });
+  if (Object.keys(flatUser).length) p.user = mergePlainObj(flatUser, p.user);
+
+  const flatDemo = {};
+  ['ageBracket', 'pronouns', 'lifeStage', 'tracksCycle', 'activityLevel', 'sensoryPref'].forEach(k => {
+    if (p[k] !== undefined && p[k] !== null) flatDemo[k] = p[k];
+  });
+  if (Object.keys(flatDemo).length) p.demographics = mergePlainObj(flatDemo, p.demographics);
+
+  const flatFit = {};
+  ['gymKey', 'equipment', 'customEquipment', 'goalKey', 'goal', 'groups', 'focusAreas', 'exercisesPerDay'].forEach(k => {
+    if (p[k] !== undefined && p[k] !== null) flatFit[k] = p[k];
+  });
+  if (Object.keys(flatFit).length) p.fitnessPrefs = mergePlainObj(flatFit, p.fitnessPrefs);
+
+  if (p.supportMode === undefined && typeof p.mode === 'string') p.supportMode = p.mode;
+  if (p.energy === undefined && typeof p.energyLevel === 'number') p.energy = p.energyLevel;
+  if (!Array.isArray(p.ndProfiles) && p.ndProfile) {
+    p.ndProfiles = Array.isArray(p.ndProfile) ? p.ndProfile : [String(p.ndProfile)];
+  }
+  if (!Array.isArray(p.workoutHistory) && Array.isArray(p.workouts)) p.workoutHistory = p.workouts;
+  if (!isPlainObj(p.workSchedule) && Array.isArray(p.shifts)) {
+    p.workSchedule = { site: typeof p.site === 'string' ? p.site : '', shifts: p.shifts };
+  }
+
+  const base = structuredClone(isPlainObj(baseState) ? baseState : DEFAULT_STATE);
+  const def = structuredClone(DEFAULT_STATE);
+
+  // Copy safe primitive top-level fields from p over base
+  const scalarKeys = [
+    'energy', 'supportMode', 'mood', 'homeCustomizeOpen', 'momentumXP', 'activeDays',
+    'hydration', 'hydrationGoal', 'calorieGoal', 'proteinGoal', 'dietaryNotes', 'fuelFilter',
+    'activeTab', 'homeSub', 'todaySub', 'mealsSub', 'workoutSub', 'focusSub', 'youSub',
+    'filterByEnergy', 'activeRoutine', 'parkingLot', 'breathPattern', 'wbFilter', 'wbPromptIdx',
+    'workoutLogCount', 'workoutCheckinMood', 'workoutPreset', 'wkWarmupActive', 'wkWarmupIdx',
+    'schoolFilter', 'onboarded', 'lastBackupDate', 'sleepHoursBand', 'stretchIdx',
+    'stretchSecLeft', 'bodyMetric', 'showMvmModal', 'cyclePhase', 'cycleNotes'
+  ];
+  scalarKeys.forEach(k => {
+    if (p[k] !== undefined && p[k] !== null) base[k] = p[k];
+  });
+
+  // Safe array replacement (only overwrite base when p explicitly supplies an Array)
+  const arrayKeys = [
+    'tasks', 'routines', 'countdowns', 'courses', 'assignments', 'focusHistory',
+    'cycleLog', 'currentWorkout', 'workoutHistory', 'recentWorkoutIds', 'recentWarmupIds',
+    'bodyProgress', 'meals', 'groceries', 'savedMeals', 'customRecipes',
+    'yesterdayMeals', 'mealConsistency', 'reflections', 'coachMessages'
+  ];
+  arrayKeys.forEach(k => {
+    if (Array.isArray(p[k])) base[k] = p[k];
+    else if (!Array.isArray(base[k])) base[k] = def[k];
+  });
+  if (Array.isArray(p.dayBlocks) && p.dayBlocks.length) base.dayBlocks = p.dayBlocks;
+  else if (!Array.isArray(base.dayBlocks) || !base.dayBlocks.length) base.dayBlocks = def.dayBlocks;
+
+  if (Array.isArray(p.ndProfiles) && p.ndProfiles.length) base.ndProfiles = p.ndProfiles;
+  else if (!Array.isArray(base.ndProfiles) || !base.ndProfiles.length) base.ndProfiles = def.ndProfiles;
+
+  // Deep-merge structured nested objects safely
+  base.user = mergePlainObj(mergePlainObj(def.user, base.user), p.user);
+  base.demographics = mergePlainObj(mergePlainObj(def.demographics, base.demographics), p.demographics);
+  base.demographics.lifeStage = Array.isArray(p.demographics?.lifeStage)
+    ? p.demographics.lifeStage
+    : (Array.isArray(base.demographics.lifeStage) ? base.demographics.lifeStage : []);
+
+  base.fitnessPrefs = mergePlainObj(mergePlainObj(def.fitnessPrefs, base.fitnessPrefs), p.fitnessPrefs);
+  if (!Array.isArray(base.fitnessPrefs.groups) || !base.fitnessPrefs.groups.length) base.fitnessPrefs.groups = [...def.fitnessPrefs.groups];
+  if (!Array.isArray(base.fitnessPrefs.customEquipment) || !base.fitnessPrefs.customEquipment.length) base.fitnessPrefs.customEquipment = [...def.fitnessPrefs.customEquipment];
+  if (!Array.isArray(base.fitnessPrefs.focusAreas)) base.fitnessPrefs.focusAreas = [];
+
+  base.timer = { ...mergePlainObj(mergePlainObj(def.timer, base.timer), p.timer), running: false };
+  base.bodyCheck = mergePlainObj(mergePlainObj(def.bodyCheck, base.bodyCheck), p.bodyCheck);
+  base.leavePlanner = mergePlainObj(mergePlainObj(def.leavePlanner, base.leavePlanner), p.leavePlanner);
+  base.workSchedule = mergePlainObj(mergePlainObj(def.workSchedule, base.workSchedule), p.workSchedule);
+  base.workSchedule.shifts = Array.isArray(p.workSchedule?.shifts)
+    ? p.workSchedule.shifts
+    : (Array.isArray(base.workSchedule.shifts) ? base.workSchedule.shifts : []);
+  base.sensoryChecks = mergePlainObj(mergePlainObj(def.sensoryChecks, base.sensoryChecks), p.sensoryChecks);
+  base.hardStop = mergePlainObj(mergePlainObj(def.hardStop, base.hardStop), p.hardStop);
+  base.anchorHabit = mergePlainObj(mergePlainObj(def.anchorHabit, base.anchorHabit), p.anchorHabit);
+  base.homeCards = mergePlainObj(mergePlainObj(def.homeCards, base.homeCards), p.homeCards);
+  base.rehabExcludes = mergePlainObj(mergePlainObj(def.rehabExcludes, base.rehabExcludes), p.rehabExcludes);
+  base.workoutCoach = mergePlainObj(mergePlainObj(def.workoutCoach, base.workoutCoach), p.workoutCoach);
+  base.appleHealthSync = mergePlainObj(mergePlainObj(def.appleHealthSync, base.appleHealthSync), p.appleHealthSync);
+  base.quietHours = mergePlainObj(mergePlainObj(def.quietHours, base.quietHours), p.quietHours);
+  base.rsdState = mergePlainObj(mergePlainObj(def.rsdState, base.rsdState), p.rsdState);
+
+  // Dictionary maps: merge when importing so existing history isn't wiped unless replaced
+  const mapKeys = ['exerciseNotes', 'setLogs', 'exPerfHistory', 'exSwaps', 'exCompletions', 'warmupCheckoffs', 'sixTwelveChecks', 'workoutCheckoffs', 'warmupLogs', 'scOpenAssign'];
+  mapKeys.forEach(k => {
+    if (isPlainObj(p[k])) base[k] = isImport ? mergePlainObj(base[k], p[k]) : { ...p[k] };
+    else if (!isPlainObj(base[k])) base[k] = {};
+  });
+
+  // Always reset transient runtime states
+  base.zenMode = false;
+  base.restTimer = { secondsLeft: 0, running: false, total: 60 };
+  base.stretchRunning = false;
+
+  // On import, keep user onboarded so older backups / partial profiles don't re-trigger the setup wizard
+  if (isImport && p.onboarded !== false) {
+    base.onboarded = true;
+  }
+
+  // Normalize legacy tab & sub-tab names
+  if (base.activeTab === 'today') { base.activeTab = 'home'; if (!base.homeSub) base.homeSub = base.todaySub || 'tasks'; }
+  if (base.activeTab === 'wellness') base.activeTab = 'focus';
+  if (base.activeTab === 'progress') base.activeTab = 'you';
+  if (base.activeTab === 'workouts') base.activeTab = 'workout';
+  if (base.todaySub === 'school') base.todaySub = 'tasks';
+  if (base.workoutSub === 'library') base.workoutSub = 'session';
+  if (base.focusSub === 'strains') base.focusSub = 'focus';
+
+  return { ok: true, state: base, recognizedKeys };
+}
+
 function loadState() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    let raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      for (const k of LEGACY_STORAGE_KEYS) {
+        const legacy = localStorage.getItem(k);
+        if (legacy) { raw = legacy; break; }
+      }
+    }
     if (!raw) return structuredClone(DEFAULT_STATE);
-    const p = JSON.parse(raw);
-    const merged = {
-      ...structuredClone(DEFAULT_STATE),
-      ...p,
-      user: { ...DEFAULT_STATE.user, ...(p.user || {}) },
-      demographics: { ...DEFAULT_STATE.demographics, ...(p.demographics || {}), lifeStage: Array.isArray(p.demographics?.lifeStage) ? p.demographics.lifeStage : [] },
-      fitnessPrefs: { ...DEFAULT_STATE.fitnessPrefs, ...(p.fitnessPrefs || {}) },
-      timer: { ...DEFAULT_STATE.timer, ...(p.timer || {}), running: false },
-      zenMode: false,
-      bodyCheck: { ...DEFAULT_STATE.bodyCheck, ...(p.bodyCheck || {}) },
-      leavePlanner: { ...DEFAULT_STATE.leavePlanner, ...(p.leavePlanner || {}) },
-      workSchedule: p.workSchedule ? { ...DEFAULT_STATE.workSchedule, ...p.workSchedule, shifts: Array.isArray(p.workSchedule.shifts) ? p.workSchedule.shifts : DEFAULT_STATE.workSchedule.shifts } : structuredClone(DEFAULT_STATE.workSchedule),
-      dayBlocks: Array.isArray(p.dayBlocks) && p.dayBlocks.length ? p.dayBlocks : structuredClone(DEFAULT_STATE.dayBlocks),
-      sensoryChecks: { ...DEFAULT_STATE.sensoryChecks, ...(p.sensoryChecks || {}) },
-      hardStop: { ...DEFAULT_STATE.hardStop, ...(p.hardStop || {}) },
-      anchorHabit: { ...DEFAULT_STATE.anchorHabit, ...(p.anchorHabit || {}) },
-      homeCards: { ...DEFAULT_STATE.homeCards, ...(p.homeCards || {}) },
-      rehabExcludes: { ...DEFAULT_STATE.rehabExcludes, ...(p.rehabExcludes || {}) },
-      exerciseNotes: { ...(p.exerciseNotes || {}) },
-      exPerfHistory: { ...(p.exPerfHistory || {}) },
-      exSwaps: { ...(p.exSwaps || {}) },
-      exCompletions: { ...(p.exCompletions || {}) },
-      recentWorkoutIds: Array.isArray(p.recentWorkoutIds) ? p.recentWorkoutIds : [],
-      recentWarmupIds: Array.isArray(p.recentWarmupIds) ? p.recentWarmupIds : [],
-      workoutCoach: { ...DEFAULT_STATE.workoutCoach, ...(p.workoutCoach || {}) },
-      appleHealthSync: { ...DEFAULT_STATE.appleHealthSync, ...(p.appleHealthSync || {}) },
-      warmupCheckoffs: { ...(p.warmupCheckoffs || {}) },
-      sixTwelveChecks: { ...(p.sixTwelveChecks || {}) },
-      restTimer: { secondsLeft: 0, running: false, total: 60 },
-      stretchRunning: false
-    };
-    if (merged.activeTab === 'today') { merged.activeTab = 'home'; if (!merged.homeSub) merged.homeSub = merged.todaySub || 'tasks'; }
-    if (merged.activeTab === 'wellness') merged.activeTab = 'focus';
-    if (merged.activeTab === 'progress') merged.activeTab = 'you';
-    if (merged.todaySub === 'school') { merged.todaySub = 'tasks'; }
-    if (merged.workoutSub === 'library') { merged.workoutSub = 'session'; }
-    if (merged.focusSub === 'strains') { merged.focusSub = 'focus'; }
-    return merged;
+    const parsed = JSON.parse(raw);
+    const res = normalizeAndMergeState(parsed, DEFAULT_STATE, { isImport: false });
+    return res.ok ? res.state : structuredClone(DEFAULT_STATE);
   } catch (e) {
     return structuredClone(DEFAULT_STATE);
   }
@@ -510,7 +666,7 @@ function resolveAutoTheme() {
   if (h >= 18 && h < 22) {
     return { theme: 'lavender', darkMode: !!state.user.darkMode, reason: 'Evening wind-down' };
   }
-  if (state.activeTab === 'workouts' || state.energy >= 4) {
+  if (state.activeTab === 'workout' || state.energy >= 4) {
     return { theme: 'amber', darkMode: !!state.user.darkMode, reason: 'Active energy focus' };
   }
   if (h >= 6 && h < 11) {
@@ -1078,14 +1234,40 @@ function isUnilateralExercise(ex) {
   return /\/ ?(side|leg|arm)|one-arm|single-leg|single leg|split squat|lunge|bird dog|dead bug|pallof/.test(s);
 }
 
+function getCurrentBodyWeightLb() {
+  const prefW = Number(state.fitnessPrefs?.currentWeightLb);
+  if (Number.isFinite(prefW) && prefW >= 60 && prefW <= 500) {
+    return String(Number(prefW.toFixed(1)));
+  }
+  const entries = (state.bodyProgress || []).filter(x => Number(x.weight) >= 60 && Number(x.weight) <= 500);
+  if (entries.length) {
+    return String(Number(Number(entries[entries.length - 1].weight).toFixed(1)));
+  }
+  return '';
+}
+
 function ensureSetLogs(ex) {
   if (!state.setLogs) state.setLogs = {};
   const count = getEffectiveSets(ex);
   const uni = isUnilateralExercise(ex);
+  const isBwEx = ex?.equipment === 'bodyweight';
+  const curBw = isBwEx ? getCurrentBodyWeightLb() : '';
   let arr = state.setLogs[ex.id];
   if (!Array.isArray(arr)) arr = [];
-  while (arr.length < count) arr.push(uni ? { lw: '', lr: '', rw: '', rr: '' } : { w: '', r: '' });
+  while (arr.length < count) {
+    arr.push(uni ? { lw: curBw, lr: '', rw: curBw, rr: '' } : { w: curBw, r: '' });
+  }
   if (arr.length > count) arr = arr.slice(0, count);
+  if (curBw) {
+    arr.forEach(sl => {
+      if (uni) {
+        if (!sl.lw || /^(bw|body\s*weight)$/i.test(String(sl.lw).trim())) sl.lw = curBw;
+        if (!sl.rw || /^(bw|body\s*weight)$/i.test(String(sl.rw).trim())) sl.rw = curBw;
+      } else {
+        if (!sl.w || /^(bw|body\s*weight)$/i.test(String(sl.w).trim())) sl.w = curBw;
+      }
+    });
+  }
   state.setLogs[ex.id] = arr;
   return arr;
 }
@@ -1173,7 +1355,132 @@ function getFormVideoUrl(name, kind = 'exercise') {
 }
 
 /* Round-Robin Workout Generator (strictly honors equipment, preset, rehab exclusions & groups) */
-function generateWorkoutRoundRobin(prefs, presetKey) {
+function isTimedExercise(ex) {
+  if (!ex) return false;
+  const dbMatch = EXERCISE_DB.find(x => x.id === ex.id);
+  const repStr = String(ex.reps || dbMatch?.reps || '');
+  const dbRepStr = String(dbMatch?.reps || '');
+  const nameStr = String(ex.name || '');
+  return /\b(sec|secs|second|seconds|min|mins|minute|minutes)\b/i.test(repStr)
+    || /\b(sec|secs|second|seconds|min|mins|minute|minutes)\b/i.test(dbRepStr)
+    || /\b(plank|wall sit|hollow body|superman|dead hang|farmer carry|suitcase carry|isometric|hold)\b/i.test(nameStr);
+}
+
+function getTimedSeconds(ex) {
+  if (!ex) return 30;
+  const dbMatch = EXERCISE_DB.find(x => x.id === ex.id);
+  const src = /\b(sec|min)/i.test(String(ex.reps || '')) ? String(ex.reps) : String(dbMatch?.reps || ex.reps || '');
+  const minRange = src.match(/(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes)/i);
+  if (minRange) return Math.max(10, Math.round(((Number(minRange[1]) + Number(minRange[2])) / 2) * 60));
+  const minSingle = src.match(/(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes)/i);
+  if (minSingle) return Math.max(10, Math.round(Number(minSingle[1]) * 60));
+  const secRange = src.match(/(\d+)\s*[–-]\s*(\d+)\s*(?:sec|secs|second|seconds)/i);
+  if (secRange) return Math.max(10, Math.round(((Number(secRange[1]) + Number(secRange[2])) / 2) / 5) * 5);
+  const secSingle = src.match(/(\d+)\s*(?:sec|secs|second|seconds)/i);
+  if (secSingle) return Math.max(10, Number(secSingle[1]));
+  return 30;
+}
+
+function getDisplayReps(ex) {
+  if (!ex) return '';
+  if (isTimedExercise(ex) && !/\b(sec|min)/i.test(String(ex.reps || ''))) {
+    const dbMatch = EXERCISE_DB.find(x => x.id === ex.id);
+    if (dbMatch && /\b(sec|min)/i.test(String(dbMatch.reps || ''))) return dbMatch.reps;
+    return `${getTimedSeconds(ex)} sec`;
+  }
+  return ex.reps || '';
+}
+
+function formatHoldTime(secs) {
+  const s = Math.max(0, Math.round(Number(secs) || 0));
+  if (s >= 60) return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  return `${s}s`;
+}
+
+let exTimerInterval = null;
+let exTimer = { exId: '', secondsLeft: 0, total: 30, running: false };
+
+function stopExTimer() {
+  if (exTimerInterval) { clearInterval(exTimerInterval); exTimerInterval = null; }
+  exTimer.running = false;
+}
+
+function toggleExTimer(exId) {
+  const ex = (state.currentWorkout || []).find(x => x.id === exId);
+  if (!ex) return;
+  if (exTimer.running && exTimer.exId === exId) {
+    stopExTimer();
+    if (state.activeTab === 'workout') render();
+    return;
+  }
+  stopExTimer();
+  const defaultSec = getTimedSeconds(ex);
+  if (exTimer.exId !== exId || exTimer.secondsLeft <= 0) {
+    exTimer.exId = exId;
+    exTimer.total = defaultSec;
+    exTimer.secondsLeft = defaultSec;
+  }
+  exTimer.running = true;
+  if (state.activeTab === 'workout') render();
+  exTimerInterval = setInterval(() => {
+    if (!exTimer.running) return;
+    exTimer.secondsLeft--;
+    const el = document.getElementById(`ex-timer-secs-${exId}`);
+    const bar = document.getElementById(`ex-timer-bar-${exId}`);
+    if (el) el.textContent = formatHoldTime(exTimer.secondsLeft);
+    if (bar) bar.style.width = `${Math.max(0, Math.round((exTimer.secondsLeft / Math.max(1, exTimer.total)) * 100))}%`;
+    if (exTimer.secondsLeft <= 0) {
+      const held = exTimer.total;
+      stopExTimer();
+      exTimer.secondsLeft = exTimer.total;
+      playChime();
+      const targetEx = (state.currentWorkout || []).find(x => x.id === exId);
+      if (targetEx) {
+        const checks = ensureCheckoffs(targetEx);
+        const logs = ensureSetLogs(targetEx);
+        const nextIdx = checks.findIndex(c => !c);
+        if (nextIdx >= 0) {
+          checks[nextIdx] = true;
+          const uni = isUnilateralExercise(targetEx);
+          if (logs[nextIdx]) {
+            if (uni) {
+              if (!logs[nextIdx].lr) logs[nextIdx].lr = `${held}s`;
+              if (!logs[nextIdx].rr) logs[nextIdx].rr = `${held}s`;
+            } else if (!logs[nextIdx].r) {
+              logs[nextIdx].r = `${held}s`;
+            }
+          }
+          addXP(4, `${targetEx.name} (${held}s hold) — Set ${nextIdx + 1} done!`);
+          startRestTimer(getGoalSpec().restSecs || 60);
+        } else {
+          showToast(`${targetEx.name} (${held}s hold) complete!`);
+        }
+      }
+      if (state.activeTab === 'workout') render();
+    }
+  }, 1000);
+}
+
+function adjustExTimer(exId, delta) {
+  const ex = (state.currentWorkout || []).find(x => x.id === exId);
+  if (!ex) return;
+  const base = exTimer.exId === exId ? (exTimer.total || getTimedSeconds(ex)) : getTimedSeconds(ex);
+  const next = Math.max(10, Math.min(300, base + delta));
+  stopExTimer();
+  exTimer = { exId, total: next, secondsLeft: next, running: false };
+  if (state.activeTab === 'workout') render();
+}
+
+function resetExTimer(exId) {
+  const ex = (state.currentWorkout || []).find(x => x.id === exId);
+  if (!ex) return;
+  const def = exTimer.exId === exId && exTimer.total ? exTimer.total : getTimedSeconds(ex);
+  stopExTimer();
+  exTimer = { exId, total: def, secondsLeft: def, running: false };
+  if (state.activeTab === 'workout') render();
+}
+
+function generateWorkoutRoundRobin(prefs, presetKey, opts = {}) {
   const pKey = presetKey || state.workoutPreset || 'full_body';
   const preset = WORKOUT_PRESETS[pKey] || WORKOUT_PRESETS.full_body;
   const eq = prefs.equipment || 'bodyweight';
@@ -1193,72 +1500,101 @@ function generateWorkoutRoundRobin(prefs, presetKey) {
     custom: { barbell: 6, smith: 5, machines: 4, cables: 4, bench: 3, dumbbells: 2, bodyweight: 1 }
   };
   const ranks = rankMap[gk] || rankMap.custom;
+  const goalKey = prefs.goalKey || 'gain_weight';
+  const nMode = state.workoutCoach?.noveltyMode || 'balanced';
+  const isShuffle = !!opts.shuffle;
+  const excludeSet = new Set(Array.isArray(opts.excludeIds) ? opts.excludeIds : []);
+  const recentSet = new Set(Array.isArray(state.recentWorkoutIds) ? state.recentWorkoutIds : []);
+
+  const isCompound = (ex) => /squat|press|row|deadlift|lunge|bridge|pull/i.test(ex.name);
+  const isMobilityFriendly = (ex) => ex.equipment === 'bodyweight' || ex.equipment === 'cables' || ex.equipment === 'dumbbells' || /stretch|mobility|bird|bug|bridge|plank|hinge|split/i.test(ex.name);
+  const isDynamic = (ex) => /lunge|step|split|squat|deadlift|row|press|burpee|climb|swing|march|carry|thruster/i.test(ex.name);
+
+  // Score each exercise cleanly so goal changes, swaps, novelty & shuffle all visibly reshape the session
+  const scoreExercise = (ex) => {
+    let score = (ranks[ex.equipment] || 1) * 0.6;
+    const comp = isCompound(ex);
+
+    if (goalKey === 'strength') {
+      score += comp ? 4.0 : 0.0;
+      if (ex.equipment === 'barbell' || ex.equipment === 'smith') score += 2.0;
+    } else if (goalKey === 'build_muscle' || goalKey === 'gain_weight') {
+      score += comp ? 2.4 : 0.6;
+      if (ex.equipment === 'machines' || ex.equipment === 'cables' || ex.equipment === 'dumbbells') score += 1.2;
+    } else if (goalKey === 'lose_fat') {
+      score += isDynamic(ex) ? 2.5 : 0.5;
+      if (ex.equipment === 'dumbbells' || ex.equipment === 'bodyweight' || ex.equipment === 'cables') score += 1.0;
+    } else if (goalKey === 'mobility' || goalKey === 'maintain') {
+      score += isMobilityFriendly(ex) ? 3.2 : 0.0;
+      if (ex.equipment === 'barbell') score -= 1.8;
+    }
+
+    // Respect user swap-aways
+    if (state.workoutCoach?.smartSwaps !== false) {
+      const swaps = (state.exSwaps && state.exSwaps[ex.id]) || 0;
+      score -= swaps * 3.0;
+    }
+
+    // Strongly avoid repeating exercises from the immediately preceding workout on Shuffle / Goal change
+    if (excludeSet.has(ex.id)) {
+      score -= 100;
+    } else if (recentSet.has(ex.id)) {
+      if (isShuffle || nMode === 'high') score -= 40;
+      else if (nMode === 'balanced') score -= 18; // rotates both compounds & accessories
+    }
+
+    // Consistent mode keeps frequently completed moves sticky ONLY when not explicitly shuffling
+    if (!isShuffle && nMode === 'consistent' && state.workoutCoach?.smartSwaps !== false) {
+      const comps = (state.exCompletions && state.exCompletions[ex.id]) || 0;
+      score += Math.min(6, comps * 1.2);
+    }
+
+    // Real tie-breaking jitter so Shuffle & Goal changes always explore the full 98-move DB
+    score += Math.random() * (isShuffle ? 6.5 : (nMode === 'consistent' ? 0.5 : 3.2));
+    return score;
+  };
 
   const buckets = {};
   groups.forEach(g => {
-    const list = fallbackPool.filter(ex => ex.group === g);
-    const isCompound = (ex) => /squat|press|row|deadlift|lunge|bridge|pull/i.test(ex.name);
-    const preferCompound = ['gain_weight', 'build_muscle', 'strength', 'lose_fat'].includes(prefs.goalKey || 'gain_weight');
-    list.sort((a, b) => {
-      if (preferCompound) {
-        const cDiff = (isCompound(b) ? 1 : 0) - (isCompound(a) ? 1 : 0);
-        if (cDiff !== 0) return cDiff;
-      }
-      const nMode = state.workoutCoach?.noveltyMode || 'balanced';
-      const recent = Array.isArray(state.recentWorkoutIds) ? state.recentWorkoutIds : [];
-      if (state.workoutCoach?.smartSwaps !== false) {
-        const aSwap = (state.exSwaps && state.exSwaps[a.id]) || 0;
-        const bSwap = (state.exSwaps && state.exSwaps[b.id]) || 0;
-        if (aSwap !== bSwap) return aSwap - bSwap;
-      }
-      if (nMode === 'high') {
-        const aRec = recent.includes(a.id) ? 1 : 0;
-        const bRec = recent.includes(b.id) ? 1 : 0;
-        if (aRec !== bRec) return aRec - bRec;
-      } else if (nMode === 'balanced') {
-        const aRec = (!isCompound(a) && recent.includes(a.id)) ? 1 : 0;
-        const bRec = (!isCompound(b) && recent.includes(b.id)) ? 1 : 0;
-        if (aRec !== bRec) return aRec - bRec;
-      }
-      const rDiff = (ranks[b.equipment] || 0) - (ranks[a.equipment] || 0);
-      if (rDiff !== 0) return rDiff;
-      if (nMode === 'consistent' && state.workoutCoach?.smartSwaps !== false) {
-        const aComp = (state.exCompletions && state.exCompletions[a.id]) || 0;
-        const bComp = (state.exCompletions && state.exCompletions[b.id]) || 0;
-        return bComp - aComp;
-      }
-      return 0;
-    });
-    buckets[g] = list;
+    const scored = fallbackPool
+      .filter(ex => ex.group === g)
+      .map(ex => ({ ex, s: scoreExercise(ex) }))
+      .sort((a, b) => b.s - a.s)
+      .map(x => x.ex);
+    buckets[g] = scored;
   });
+
   const gSpec = getPersonalizedTargets(prefs);
   const focusList = Array.isArray(prefs.focusAreas) ? prefs.focusAreas.filter(Boolean).slice(0, 2) : [];
   const selected = [];
 
-  // If user picked 1–2 individual focus areas, place matching compound-first lifts at the front of the session
+  // If user picked 1–2 individual focus areas, place fresh matching lifts at the front of the session
   if (focusList.length) {
     const focusMatches = [];
     focusList.forEach(area => {
-      const hits = fallbackPool.filter(ex => matchesFocusArea(ex, area));
-      hits.sort((a, b) => (ranks[b.equipment] || 0) - (ranks[a.equipment] || 0));
+      const hits = fallbackPool
+        .filter(ex => matchesFocusArea(ex, area))
+        .map(ex => ({ ex, s: scoreExercise(ex) }))
+        .sort((a, b) => b.s - a.s)
+        .map(x => x.ex);
       hits.slice(0, 2).forEach(h => {
         if (!focusMatches.some(x => x.id === h.id)) focusMatches.push(h);
       });
     });
     focusMatches.slice(0, Math.min(3, target)).forEach(item => {
-      selected.push({ ...item, sets: gSpec.sets, reps: gSpec.reps, isFocus: true });
+      selected.push({ ...item, sets: gSpec.sets, reps: isTimedExercise(item) ? item.reps : gSpec.reps, isFocus: true });
     });
   }
 
   // Fill remaining slots round-robin across muscle groups so the session stays balanced (never pooled!)
   let round = 0;
-  while (selected.length < target && round < 8) {
+  while (selected.length < target && round < 12) {
     for (const g of groups) {
       if (selected.length >= target) break;
       const item = buckets[g] && buckets[g][round];
       if (item && !selected.some(s => s.id === item.id)) {
         const maintSets = focusList.length ? Math.max(2, gSpec.sets - 1) : gSpec.sets;
-        selected.push({ ...item, sets: maintSets, reps: gSpec.reps, isFocus: false });
+        selected.push({ ...item, sets: maintSets, reps: isTimedExercise(item) ? item.reps : gSpec.reps, isFocus: false });
       }
     }
     round++;
@@ -1419,7 +1755,8 @@ function startTimerTick() {
           const ba = (state.assignments || []).find(a => a.id === boundAssignId);
           if (ba && ba.status !== 'Submitted') {
             ba.progress = Math.min(100, (Number(ba.progress) || 0) + 10);
-            if (ba.status === 'Not Started' || !ba.status) ba.status = 'In Progress';
+            if (ba.progress >= 100) ba.status = 'Submitted';
+            else if (ba.status === 'Not Started' || !ba.status) ba.status = 'In Progress';
             showToast(`"${ba.title}" auto-updated to ${ba.progress}%!`);
           }
           state.timer.boundAssignId = '';
@@ -1468,7 +1805,7 @@ function showToast(msg, onUndo) {
   if (onUndo) {
     div.querySelector('.toast-undo')?.addEventListener('click', () => { onUndo(); div.remove(); });
   }
-  if (window.lucide) lucide.createIcons({ nodes: [div] });
+  if (window.lucide?.createIcons) window.lucide.createIcons({ nodes: [div] });
   setTimeout(() => { if (div.isConnected) { div.style.opacity = '0'; div.style.transition = 'opacity 0.25s'; setTimeout(() => div.remove(), 260); } }, onUndo ? 4200 : 2800);
 }
 function showConfirm(title, msg, onConfirm) {
@@ -1483,7 +1820,7 @@ function openDetailModal(title, html) {
   document.getElementById('detail-title').textContent = title;
   document.getElementById('detail-body').innerHTML = html;
   const m = document.getElementById('detail-modal'); m.classList.remove('hidden'); m.classList.add('flex');
-  if (window.lucide) lucide.createIcons({ nodes: [m] });
+  if (window.lucide?.createIcons) window.lucide.createIcons({ nodes: [m] });
 }
 let lastModalTrigger = null;
 function closeDetailModal() {
@@ -1498,6 +1835,10 @@ function closeDetailModal() {
 if (typeof document !== 'undefined') {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      const cm = document.getElementById('confirm-modal');
+      if (cm && !cm.classList.contains('hidden')) { closeConfirm(); return; }
+      const sm = document.getElementById('stuck-modal');
+      if (sm && !sm.classList.contains('hidden')) { closeStuckModal(); return; }
       const m = document.getElementById('detail-modal');
       if (m && !m.classList.contains('hidden')) closeDetailModal();
     }
@@ -1518,7 +1859,7 @@ function openStuckModal() {
       </div>
     </div>`).join('')}</div>`;
   const m = document.getElementById('stuck-modal'); m.classList.remove('hidden'); m.classList.add('flex');
-  if (window.lucide) lucide.createIcons({ nodes: [m] });
+  if (window.lucide?.createIcons) window.lucide.createIcons({ nodes: [m] });
   body.querySelectorAll('.stuck-choice').forEach(el => {
     el.addEventListener('click', (e) => {
       if (e.target.closest('.stuck-cta')) return;
@@ -1744,12 +2085,14 @@ function syncMealConsistency(totals) {
   if (last) { last.hit = hit; last.pct = Math.min(100, calPct); }
 }
 
-function computeStudySpread() {
+function computeStudySpread(courseFilter = 'all') {
   const days = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(); d.setDate(d.getDate() + i);
     return { label: i === 0 ? 'Today' : i === 1 ? 'Tmrw' : d.toLocaleDateString('en-US', { weekday: 'short' }), mins: 0 };
   });
-  state.assignments.forEach(a => {
+  (state.assignments || []).forEach(a => {
+    if (a.status === 'Submitted') return;
+    if (courseFilter && courseFilter !== 'all' && a.courseId !== courseFilter) return;
     const rem = Math.max(0, (Number(a.estHours) || 0) * 60 * (1 - (Number(a.progress) || 0) / 100));
     const span = Math.max(1, Math.min(7, Number(a.dueDays) || 1));
     for (let i = 0; i < span; i++) days[i].mins += rem / span;
@@ -1885,8 +2228,8 @@ function applyNdTailoring(keys) {
   state.ndProfiles = list;
   if (list.includes('dyslexia')) state.user.fontSize = 'large';
   if (list.includes('audhd')) { state.user.theme = 'calm'; state.user.reducedMotion = true; }
-  if (list.includes('burnout')) { state.mode = 'survival'; state.timer.workMins = 10; state.timer.secondsLeft = 600; }
-  else if (list.includes('adhd') || list.includes('timeblind')) { state.mode = 'gentle'; state.timer.workMins = 15; state.timer.secondsLeft = 900; }
+  if (list.includes('burnout')) { state.supportMode = 'survival'; state.timer.workMins = 10; state.timer.secondsLeft = 600; }
+  else if (list.includes('adhd') || list.includes('timeblind')) { state.supportMode = 'gentle'; state.timer.workMins = 15; state.timer.secondsLeft = 900; }
 }
 
 function getTailoringNotes(demo, ndKeys) {
@@ -1916,7 +2259,7 @@ function applyDemographicAndNdTailoring(demo, ndKeys) {
 
   // Base sprint & support mode from age + life stage
   let sprint = ageMeta.sprintMins;
-  if (Array.isArray(d.lifeStage) && d.lifeStage.includes('caregiver')) state.mode = 'gentle';
+  if (Array.isArray(d.lifeStage) && d.lifeStage.includes('caregiver')) state.supportMode = 'gentle';
   state.timer.workMins = sprint;
   state.timer.secondsLeft = sprint * 60;
 
@@ -2016,7 +2359,7 @@ function openOnboardingWizard(step = 1) {
           </div>
           <div>
             <label class="block text-[11px] font-semibold text-muted mb-1">Coaching Tone</label>
-            <select id="ob-style" class="w-full px-2.5 py-2 rounded-xl text-xs">${Object.entries(COACHING_STYLES).map(([k, v]) => `<option value="${k}" ${draft.coachingStyle === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select>
+            <select id="ob-style" class="w-full px-2.5 py-2 rounded-xl text-xs">${Object.entries(COACHING_STYLES).map(([k, v]) => `<option value="${k}" ${draft.coachingStyle === k ? 'selected' : ''}>${typeof v === 'string' ? v : v.label}</option>`).join('')}</select>
           </div>
         </div>
         <div>
@@ -2400,7 +2743,7 @@ function getBrainContext() {
   const phase = state.cyclePhase || 'follicular';
   const suggestedMode = cycleMap[phase] || 'standard';
   const sleepLow = state.sleepHoursBand === 'low';
-  const lowEnergy = state.energyLevel <= 2 || state.workoutCheckinMood === 'Low Battery' || state.workoutCoach?.lastEffort === 'Wiped Out';
+  const lowEnergy = (Number(state.energy) || 3) <= 2 || state.workoutCheckinMood === 'Low Battery' || state.workoutCoach?.lastEffort === 'Wiped Out';
   const deloadActive = !!state.workoutCoach?.deloadActive;
 
   // Fuel & Macros signals
@@ -2584,7 +2927,7 @@ function render() {
     case 'you': main.innerHTML = viewYou(); bindYou(); break;
     default: state.activeTab = 'home'; main.innerHTML = viewHome(); bindHome(); break;
   }
-  if (window.lucide) lucide.createIcons();
+  if (window.lucide?.createIcons) window.lucide.createIcons();
 }
 
 /* -------------------------------- HOME -------------------------------- */
@@ -3487,7 +3830,9 @@ function bindToday() {
   document.querySelectorAll('[data-today-sub]').forEach(b => b.addEventListener('click', () => { state.todaySub = b.dataset.todaySub; saveState(); render(); }));
   document.getElementById('add-task-form')?.addEventListener('submit', e => {
     e.preventDefault();
-    state.tasks.unshift({ id: 't-' + Date.now(), title: document.getElementById('new-task-title').value.trim(), priority: document.getElementById('new-task-prio').value, minutes: Number(document.getElementById('new-task-mins').value), energy: Number(document.getElementById('new-task-energy').value), done: false, steps: [] });
+    const title = document.getElementById('new-task-title')?.value.trim();
+    if (!title) { showToast('Enter a task title first.'); return; }
+    state.tasks.unshift({ id: 't-' + Date.now(), title, priority: document.getElementById('new-task-prio')?.value || 'medium', minutes: Number(document.getElementById('new-task-mins')?.value) || 15, energy: Number(document.getElementById('new-task-energy')?.value) || 1, done: false, steps: [] });
     saveState(); showToast('Task added.'); render();
   });
   document.getElementById('toggle-energy-filter')?.addEventListener('change', e => { state.filterByEnergy = e.target.checked; saveState(); render(); });
@@ -3527,7 +3872,7 @@ function bindToday() {
   document.getElementById('stop-routine')?.addEventListener('click', () => { state.activeRoutine = null; saveState(); render(); });
   document.getElementById('prev-r-step')?.addEventListener('click', () => { if (state.activeRoutine?.stepIdx > 0) { state.activeRoutine.stepIdx--; saveState(); render(); } });
   document.getElementById('next-r-step')?.addEventListener('click', () => { const r = state.routines.find(x => x.id === state.activeRoutine?.id); if (!r) return; if (state.activeRoutine.stepIdx + 1 >= r.steps.length) { state.activeRoutine = null; addXP(20, `Completed "${r.name}"`); } else { state.activeRoutine.stepIdx++; saveState(); } render(); });
-  document.getElementById('add-cd-form')?.addEventListener('submit', e => { e.preventDefault(); state.countdowns.unshift({ id: 'cd-' + Date.now(), title: document.getElementById('cd-title').value.trim(), daysLeft: Number(document.getElementById('cd-days').value) || 0 }); saveState(); render(); });
+  document.getElementById('add-cd-form')?.addEventListener('submit', e => { e.preventDefault(); const title = document.getElementById('cd-title')?.value.trim(); if (!title) { showToast('Enter a countdown label.'); return; } state.countdowns.unshift({ id: 'cd-' + Date.now(), title, daysLeft: Math.max(0, Number(document.getElementById('cd-days')?.value) || 0) }); saveState(); showToast('Countdown added.'); render(); });
   document.querySelectorAll('[data-del-cd]').forEach(b => b.addEventListener('click', () => {
     const idx = state.countdowns.findIndex(x => x.id === b.dataset.delCd);
     const removed = idx >= 0 ? state.countdowns[idx] : null;
@@ -3662,6 +4007,7 @@ function viewMeals() {
       </section>
 
       ${sub === 'diary' ? renderMealsDiary() : sub === 'recipes' ? renderMealsRecipes() : sub === 'groceries' ? renderMealsGroceries() : renderMealsPrefs()}
+      ${renderAppleHealthCard('food')}
     </div>`;
 }
 
@@ -4076,6 +4422,7 @@ function openFoodScannerModal() {
 
 function bindMeals() {
   document.getElementById('open-food-scanner')?.addEventListener('click', openFoodScannerModal);
+  bindAppleHealthHandlers('food');
   const allRecipes = () => [...RECIPES.map(r => ({ ...r, isCustom: false })), ...(state.customRecipes || []).map(r => ({ ...r, isCustom: true }))];
   const nowTime = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -4173,7 +4520,14 @@ function bindMeals() {
     });
   }));
 
-  document.querySelectorAll('[data-del-meal]').forEach(b => b.addEventListener('click', () => { state.meals = state.meals.filter(x => x.id !== b.dataset.delMeal); saveState(); render(); }));
+  document.querySelectorAll('[data-del-meal]').forEach(b => b.addEventListener('click', () => {
+    const idx = state.meals.findIndex(x => x.id === b.dataset.delMeal);
+    const removed = idx >= 0 ? state.meals[idx] : null;
+    state.meals = state.meals.filter(x => x.id !== b.dataset.delMeal);
+    saveState();
+    showToast('Meal removed.', removed ? () => { state.meals.splice(idx, 0, removed); saveState(); render(); } : null);
+    render();
+  }));
 
   document.getElementById('btn-add-recipe')?.addEventListener('click', () => {
     openDetailModal('Add Custom Recipe', `
@@ -4228,7 +4582,8 @@ function bindMeals() {
 
   document.getElementById('add-groc-form')?.addEventListener('submit', e => {
     e.preventDefault();
-    const name = document.getElementById('groc-name').value.trim();
+    const name = document.getElementById('groc-name')?.value.trim();
+    if (!name) { showToast('Enter an item name.'); return; }
     state.groceries.unshift({ id: 'g-' + Date.now(), name, aisle: guessAisle(name), done: false });
     saveState(); render();
   });
@@ -4308,7 +4663,9 @@ function renderWkSession() {
           <h3 class="text-base font-bold truncate">${escapeHtml(gSpec.label)}</h3>
           <p class="text-xs text-muted mt-0.5 truncate">${escapeHtml(preset.label)}${(state.fitnessPrefs.focusAreas || []).length ? ` · Focus: ${escapeHtml(state.fitnessPrefs.focusAreas.join(', '))}` : ''} · ${escapeHtml(gymLabel)} · ${state.currentWorkout.length} moves</p>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0">
+        <div class="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+          <button id="regen-wk" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold surface-muted hover:opacity-85" title="Shuffle new workout">Shuffle</button>
+          <button id="restart-wk" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold surface-muted hover:opacity-85" title="Reset checkoffs &amp; logs">Reset</button>
           <button id="toggle-wk-controls" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold surface-muted flex items-center gap-1">${showControls ? 'Hide' : 'Adjust'}<i data-lucide="${showControls ? 'chevron-up' : 'sliders-horizontal'}" class="w-3.5 h-3.5"></i></button>
           <button id="finish-wk" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sage-500 text-white">Finish</button>
         </div>
@@ -4338,8 +4695,7 @@ function renderWkSession() {
               <button id="btn-mvm" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-warm-500/15 text-warm-600">5-Min</button>
               <button id="btn-rest-day" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-sage-500/15 text-sage-600">Rest Day</button>
               <button id="btn-61225-modal" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold surface-muted">6-12-25</button>
-              <button id="regen-wk" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold surface-muted">Shuffle</button>
-              <button id="restart-wk" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold surface-muted">Reset</button>
+
               <button id="go-wk-setup" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent">Edit Goals</button>
             </div>
           </div>
@@ -4412,6 +4768,12 @@ function renderWkSession() {
         const smartRec = getSmartExRecommendation(ex);
         const isExpanded = !!openEx[ex.id];
         const allDone = checks.every(Boolean);
+        const timed = isTimedExercise(ex);
+        const dispReps = getDisplayReps(ex);
+        const tTotal = (exTimer.exId === ex.id && exTimer.total) ? exTimer.total : getTimedSeconds(ex);
+        const tLeft = (exTimer.exId === ex.id && exTimer.secondsLeft > 0) ? exTimer.secondsLeft : tTotal;
+        const tRunning = exTimer.running && exTimer.exId === ex.id;
+        const tPct = Math.max(0, Math.round((tLeft / Math.max(1, tTotal)) * 100));
         return `<div class="card p-3.5 sm:p-4 ${allDone ? 'border-sage-500/50 bg-sage-500/5' : ''} space-y-3">
           <div class="flex items-center gap-3">
             ${renderMoveSVG(fig)}
@@ -4423,16 +4785,36 @@ function renderWkSession() {
                   <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-accent-soft text-accent">${ex.group}</span>
                 </div>
               </div>
-              <p class="text-xs text-muted mt-0.5">${checks.length} × ${ex.reps} · ${escapeHtml(gSpec.rir)} · ${gSpec.restSecs}s rest${smartRec ? ` · <span class="${smartRec.action === 'up' ? 'text-sage-600 dark:text-emerald-300 font-semibold' : 'text-accent font-medium'}">${escapeHtml(smartRec.label)}</span>` : lastLog ? ` · <span class="text-sage-600 dark:text-emerald-300 font-medium">${escapeHtml(lastLog)}</span>` : ''}</p>
-              <div class="flex items-center gap-2 mt-1.5">
+              <p class="text-xs text-muted mt-0.5">${checks.length} × ${escapeHtml(dispReps)} · ${escapeHtml(gSpec.rir)} · ${gSpec.restSecs}s rest${smartRec ? ` · <span class="${smartRec.action === 'up' ? 'text-sage-600 dark:text-emerald-300 font-semibold' : 'text-accent font-medium'}">${escapeHtml(smartRec.label)}</span>` : lastLog ? ` · <span class="text-sage-600 dark:text-emerald-300 font-medium">${escapeHtml(lastLog)}</span>` : ''}</p>
+              <div class="flex flex-wrap items-center gap-2 mt-1.5">
                 <a href="${getFormVideoUrl(ex.name, 'exercise')}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-accent hover:underline inline-flex items-center gap-1"><i data-lucide="play-circle" class="w-3 h-3"></i>Form</a>
                 <span class="text-muted text-[10px]">·</span>
                 <button data-swap-ex="${i}" class="text-[11px] font-semibold text-muted hover:text-slate-800 dark:hover:text-slate-100">Swap</button>
                 <span class="text-muted text-[10px]">·</span>
                 <button data-ex-expand="${ex.id}" class="text-[11px] font-semibold text-muted hover:text-slate-800 dark:hover:text-slate-100">${isExpanded ? 'Hide log' : 'Cue &amp; log'}</button>
+                <span class="text-muted text-[10px]">·</span>
+                <button data-remove-ex="${i}" class="text-[11px] font-semibold text-muted hover:text-terra-600">Remove</button>
               </div>
             </div>
           </div>
+          ${timed ? `
+            <div class="p-2.5 rounded-xl surface-muted border border-theme space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <i data-lucide="timer" class="w-4 h-4 text-accent shrink-0"></i>
+                  <span class="text-[11px] font-semibold text-muted">Hold Timer</span>
+                  <span id="ex-timer-secs-${ex.id}" class="text-sm font-bold tabular-nums ${tRunning ? 'text-accent' : ''}">${formatHoldTime(tLeft)}</span>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button type="button" data-ex-timer-adj="${ex.id}" data-delta="-10" class="px-2 py-1 rounded-lg text-[10px] font-semibold surface-muted border border-theme hover:opacity-80">-10s</button>
+                  <button type="button" data-ex-timer-adj="${ex.id}" data-delta="10" class="px-2 py-1 rounded-lg text-[10px] font-semibold surface-muted border border-theme hover:opacity-80">+10s</button>
+                  <button type="button" data-ex-timer-toggle="${ex.id}" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold ${tRunning ? 'bg-warm-500 text-white' : 'bg-accent text-white'}">${tRunning ? 'Pause' : 'Start'}</button>
+                  <button type="button" data-ex-timer-reset="${ex.id}" class="px-2 py-1 rounded-lg text-[10px] font-semibold surface-muted border border-theme hover:opacity-80">Reset</button>
+                </div>
+              </div>
+              <div class="progress-bar-track h-1.5"><div id="ex-timer-bar-${ex.id}" class="h-full bg-accent rounded-full transition-all" style="width:${tPct}%"></div></div>
+            </div>
+          ` : ''}
           <div class="flex gap-1.5">${checks.map((c, si) => `<button data-ex="${ex.id}" data-set="${si}" class="flex-1 py-2 rounded-lg text-xs font-semibold border transition ${c ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted hover:opacity-85'}">${c ? '✓' : `Set ${si + 1}`}</button>`).join('')}</div>
           ${isExpanded ? `
             <div class="pt-2.5 border-t border-theme space-y-2.5">
@@ -4446,9 +4828,16 @@ function renderWkSession() {
                 ${smartRec.weight ? `<button type="button" data-apply-rec="${ex.id}" data-rec-w="${escapeHtml(smartRec.weight)}" class="px-2 py-1 rounded-md text-[10px] font-semibold bg-accent text-white shrink-0">Apply</button>` : ''}
               </div>` : ''}
               <div class="space-y-1.5">
+                ${(() => {
+                  const bwLb = getCurrentBodyWeightLb();
+                  return bwLb ? `<div class="flex items-center justify-between text-[10px] text-muted px-0.5">
+                    <span>${ex.equipment === 'bodyweight' ? `Bodyweight auto-filled (${escapeHtml(bwLb)} lb)` : 'Weight log'}</span>
+                    <button type="button" data-fill-bw="${ex.id}" class="px-2 py-0.5 rounded-full font-semibold bg-accent-soft text-accent hover:opacity-85">Use BW (${escapeHtml(bwLb)} lb)</button>
+                  </div>` : '';
+                })()}
                 ${uni ? `
                   <div class="grid grid-cols-[28px_1fr_1fr_30px] gap-1.5 text-[10px] font-bold uppercase text-muted px-0.5">
-                    <span>Set</span><span>Left (lb × reps)</span><span>Right (lb × reps)</span><span></span>
+                    <span>Set</span><span>Left (lb × ${timed ? 'sec' : 'reps'})</span><span>Right (lb × ${timed ? 'sec' : 'reps'})</span><span></span>
                   </div>
                   ${logs.map((sl, si) => `
                     <div class="grid grid-cols-[28px_1fr_1fr_30px] gap-1.5 items-center">
@@ -4466,13 +4855,13 @@ function renderWkSession() {
                   `).join('')}
                 ` : `
                   <div class="grid grid-cols-[28px_1fr_1fr_30px] gap-1.5 text-[10px] font-bold uppercase text-muted px-0.5">
-                    <span>Set</span><span>Weight (lb)</span><span>Reps</span><span></span>
+                    <span>Set</span><span>Weight (lb)</span><span>${timed ? 'Sec' : 'Reps'}</span><span></span>
                   </div>
                   ${logs.map((sl, si) => `
                     <div class="grid grid-cols-[28px_1fr_1fr_30px] gap-1.5 items-center">
                       <span class="text-[11px] font-bold text-muted tabular-nums">S${si + 1}</span>
                       <input type="text" inputmode="decimal" data-sl-ex="${ex.id}" data-sl-set="${si}" data-sl-f="w" value="${escapeHtml(sl.w || '')}" placeholder="lb or BW" class="w-full px-2.5 py-1.5 rounded-lg text-xs tabular-nums" />
-                      <input type="text" inputmode="numeric" data-sl-ex="${ex.id}" data-sl-set="${si}" data-sl-f="r" value="${escapeHtml(sl.r || '')}" placeholder="reps" class="w-full px-2.5 py-1.5 rounded-lg text-xs tabular-nums" />
+                      <input type="text" inputmode="numeric" data-sl-ex="${ex.id}" data-sl-set="${si}" data-sl-f="r" value="${escapeHtml(sl.r || '')}" placeholder="${timed ? 'sec' : 'reps'}" class="w-full px-2.5 py-1.5 rounded-lg text-xs tabular-nums" />
                       <button type="button" data-ex="${ex.id}" data-set="${si}" class="h-7 w-7 rounded-lg text-xs font-bold border ${checks[si] ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted text-muted'}">✓</button>
                     </div>
                   `).join('')}
@@ -4484,6 +4873,10 @@ function renderWkSession() {
           ` : ''}
         </div>`;
       }).join('')}
+      ${state.currentWorkout.length === 0 ? `<div class="card p-5 text-center space-y-2"><p class="text-sm font-semibold">No exercises in today's session</p><p class="text-xs text-muted">Add a move below or tap Shuffle for a fresh workout.</p></div>` : ''}
+      <button type="button" id="btn-add-ex" class="w-full py-2.5 rounded-xl border border-dashed border-theme text-xs font-semibold text-muted hover:text-accent hover:border-calm-500/50 surface-muted/40 transition flex items-center justify-center gap-1.5">
+        <i data-lucide="plus" class="w-3.5 h-3.5"></i>Add Exercise (Library or Custom)
+      </button>
     </div>
 
     <!-- Integrated Post-Workout Cooldown Stretch (one card at a time when started) -->
@@ -4717,6 +5110,123 @@ function renderWkPrefs() {
   </section>`;
 }
 
+function openAddExerciseModal() {
+  const gSpec = getGoalSpec();
+  let query = '';
+  let grp = 'All';
+  let onlyMyEquip = true;
+
+  const renderBody = () => {
+    const allowedSet = new Set(getAllowedPool(state.fitnessPrefs).map(e => e.id));
+    const inWorkout = new Set((state.currentWorkout || []).map(e => e.id));
+    const q = query.trim().toLowerCase();
+    const list = EXERCISE_DB.filter(ex => {
+      if (onlyMyEquip && !allowedSet.has(ex.id)) return false;
+      if (grp !== 'All' && ex.group !== grp) return false;
+      if (q && !ex.name.toLowerCase().includes(q) && !ex.group.toLowerCase().includes(q) && !String(ex.equipment || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    openDetailModal('Add Exercise to Workout', `
+      <div class="space-y-3">
+        <div class="flex gap-2">
+          <input id="add-ex-search" type="text" value="${escapeHtml(query)}" placeholder="Search 98 exercises (e.g. lunge, row, glute)..." class="flex-1 min-w-0 px-3 py-2 rounded-xl text-xs" />
+          <button type="button" id="add-ex-eq-toggle" class="px-2.5 py-2 rounded-xl text-[11px] font-semibold shrink-0 ${onlyMyEquip ? 'bg-accent text-white' : 'surface-muted text-muted'}">${onlyMyEquip ? 'My Gym' : 'All 98'}</button>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          ${['All', 'Legs', 'Push', 'Pull', 'Core'].map(g => `<button type="button" data-add-grp="${g}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${grp === g ? 'bg-accent text-white' : 'surface-muted text-muted'}">${g}</button>`).join('')}
+        </div>
+        <div class="max-h-56 overflow-y-auto space-y-1.5 pr-0.5">
+          ${list.length === 0 ? `<p class="text-xs text-muted py-4 text-center">No matching moves. Try toggling "All 98" or add a custom exercise below.</p>` : list.map(ex => {
+            const added = inWorkout.has(ex.id);
+            return `<div class="flex items-center justify-between gap-2 p-2.5 rounded-xl surface-muted">
+              <div class="min-w-0">
+                <p class="text-xs font-semibold truncate">${escapeHtml(ex.name)}</p>
+                <p class="text-[10px] text-muted">${escapeHtml(ex.group)} · ${escapeHtml(ex.equipment || 'bodyweight')} · ${escapeHtml(ex.reps || gSpec.reps)}</p>
+              </div>
+              <button type="button" data-pick-ex="${ex.id}" ${added ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 ${added ? 'opacity-50 surface-muted text-muted' : 'bg-sage-500 text-white hover:opacity-90'}">${added ? 'In workout' : '+ Add'}</button>
+            </div>`;
+          }).join('')}
+        </div>
+
+        <details class="pt-2 border-t border-theme">
+          <summary class="text-xs font-bold text-accent cursor-pointer list-none flex items-center justify-between">
+            <span>+ Create a Custom Exercise</span>
+            <span class="text-[10px] font-normal text-muted">Tap to open</span>
+          </summary>
+          <form id="custom-ex-form" class="mt-2.5 space-y-2">
+            <input id="cex-name" type="text" required placeholder="Exercise name (e.g. Kettlebell Swing)" class="w-full px-3 py-1.5 rounded-lg text-xs" />
+            <div class="grid grid-cols-2 gap-2">
+              <select id="cex-group" class="px-2.5 py-1.5 rounded-lg text-xs">
+                <option value="Legs">Legs</option>
+                <option value="Push">Push</option>
+                <option value="Pull">Pull</option>
+                <option value="Core">Core</option>
+              </select>
+              <select id="cex-equip" class="px-2.5 py-1.5 rounded-lg text-xs">
+                <option value="bodyweight">Bodyweight</option>
+                <option value="dumbbells">Dumbbells</option>
+                <option value="barbell">Barbell</option>
+                <option value="machines">Machines / Cables</option>
+                <option value="bands">Resistance Bands</option>
+                <option value="kettlebell">Kettlebell</option>
+              </select>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <input id="cex-sets" type="number" min="1" max="8" value="${gSpec.sets || 3}" placeholder="Sets" class="px-2.5 py-1.5 rounded-lg text-xs" />
+              <input id="cex-reps" type="text" value="${escapeHtml(gSpec.reps || '10–12')}" placeholder="Reps (e.g. 10–12)" class="px-2.5 py-1.5 rounded-lg text-xs" />
+            </div>
+            <input id="cex-cue" type="text" placeholder="Optional form cue..." class="w-full px-3 py-1.5 rounded-lg text-xs" />
+            <button type="submit" class="w-full py-2 rounded-xl text-xs font-semibold bg-accent text-white">Add Custom Exercise</button>
+          </form>
+        </details>
+      </div>
+    `);
+
+    const searchEl = document.getElementById('add-ex-search');
+    if (searchEl) {
+      searchEl.focus();
+      searchEl.setSelectionRange(searchEl.value.length, searchEl.value.length);
+      searchEl.addEventListener('input', e => { query = e.target.value; renderBody(); });
+    }
+    document.getElementById('add-ex-eq-toggle')?.addEventListener('click', () => { onlyMyEquip = !onlyMyEquip; renderBody(); });
+    document.querySelectorAll('[data-add-grp]').forEach(btn => btn.addEventListener('click', () => { grp = btn.dataset.addGrp; renderBody(); }));
+    document.querySelectorAll('[data-pick-ex]').forEach(btn => btn.addEventListener('click', () => {
+      const picked = EXERCISE_DB.find(x => x.id === btn.dataset.pickEx);
+      if (!picked) return;
+      const newEx = { ...picked, sets: gSpec.sets, reps: picked.reps || gSpec.reps };
+      state.currentWorkout.push(newEx);
+      ensureSetLogs(newEx);
+      saveState();
+      closeDetailModal();
+      showToast(`Added ${picked.name} to your workout!`);
+      render();
+    }));
+    document.getElementById('custom-ex-form')?.addEventListener('submit', e => {
+      e.preventDefault();
+      const name = (document.getElementById('cex-name')?.value || '').trim();
+      if (!name) return;
+      const newEx = {
+        id: 'custom-' + Date.now(),
+        name,
+        group: document.getElementById('cex-group')?.value || 'Legs',
+        equipment: document.getElementById('cex-equip')?.value || 'bodyweight',
+        sets: Math.max(1, Math.min(8, Number(document.getElementById('cex-sets')?.value) || gSpec.sets || 3)),
+        reps: (document.getElementById('cex-reps')?.value || gSpec.reps || '10–12').trim(),
+        cue: (document.getElementById('cex-cue')?.value || '').trim() || 'Move with smooth, steady control.'
+      };
+      state.currentWorkout.push(newEx);
+      ensureSetLogs(newEx);
+      saveState();
+      closeDetailModal();
+      showToast(`Added ${newEx.name} to your workout!`);
+      render();
+    });
+  };
+
+  renderBody();
+}
+
 function bindWorkout() {
   document.querySelectorAll('[data-wk-sub]').forEach(b => b.addEventListener('click', () => { if (b.dataset.wkSub !== 'session') { stopStretchTimer(); state.wkStretchOpen = false; } state.workoutSub = b.dataset.wkSub; saveState(); render(); }));
   document.getElementById('toggle-wk-controls')?.addEventListener('click', () => { state.wkControlsOpen = !state.wkControlsOpen; render(); });
@@ -4739,8 +5249,9 @@ function bindWorkout() {
     } else if (act.startsWith('rotate:')) {
       const nextP = act.split(':')[1];
       if (WORKOUT_PRESETS[nextP]) {
+        const oldIds = (state.currentWorkout || []).map(ex => ex.id);
         state.workoutPreset = nextP;
-        state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, nextP);
+        state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, nextP, { shuffle: true, excludeIds: oldIds });
         state.workoutCheckoffs = {}; state.warmupCheckoffs = {};
         showToast(`Rotated to ${WORKOUT_PRESETS[nextP].label}`);
       }
@@ -4784,9 +5295,12 @@ function bindWorkout() {
     saveState(); showToast(state.workoutCoach.deloadActive ? 'Deload week started.' : 'Deload week ended.'); render();
   });
   document.getElementById('coach-reset-learned')?.addEventListener('click', () => {
+    const oldIds = (state.currentWorkout || []).map(ex => ex.id);
     state.exPerfHistory = {}; state.exSwaps = {}; state.exCompletions = {}; state.recentWorkoutIds = []; state.recentWarmupIds = [];
     state.workoutCoach = { ...DEFAULT_STATE.workoutCoach };
-    saveState(); showToast('Learned workout history cleared.'); render();
+    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset, { shuffle: true, excludeIds: oldIds });
+    state.workoutCheckoffs = {}; state.warmupCheckoffs = {}; state.wkWarmupActive = false; state.wkWarmupIdx = 0; state.wkOpenEx = {};
+    saveState(); showToast('Learned workout history cleared & fresh workout generated!'); render();
   });
   document.querySelectorAll('[data-ex-expand]').forEach(b => b.addEventListener('click', () => {
     if (!state.wkOpenEx) state.wkOpenEx = {};
@@ -4837,11 +5351,22 @@ function bindWorkout() {
     state.fitnessPrefs.gymKey = gk;
     state.fitnessPrefs.equipment = (GYM_PROFILES[gk] || GYM_PROFILES.home_bodyweight).mode;
     if (gk !== 'custom') state.fitnessPrefs.customEquipment = [...getActiveEquipmentList(state.fitnessPrefs)];
-    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
-    state.workoutCheckoffs = {}; state.warmupCheckoffs = {};
+    const oldIds = (state.currentWorkout || []).map(ex => ex.id);
+    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset, { shuffle: true, excludeIds: oldIds });
+    state.workoutCheckoffs = {}; state.warmupCheckoffs = {}; state.wkWarmupActive = false; state.wkWarmupIdx = 0;
     saveState(); showToast(`Gym set to ${(GYM_PROFILES[gk] || GYM_PROFILES.home_bodyweight).label}`); render();
   });
   document.getElementById('pf-gym-key')?.addEventListener('change', e => {
+    // Preserve unsaved form edits so changing Gym never wipes Goal/Weight/Experience/Days
+    const curGoal = document.getElementById('pf-goal-key')?.value;
+    if (curGoal && BODY_GOALS[curGoal]) { state.fitnessPrefs.goalKey = curGoal; state.fitnessPrefs.goal = BODY_GOALS[curGoal].label; }
+    const curWt = Number(document.getElementById('pf-weight-lb')?.value);
+    if (curWt >= 60 && curWt <= 500) state.fitnessPrefs.currentWeightLb = curWt;
+    const curExp = document.getElementById('pf-experience')?.value;
+    if (curExp) state.fitnessPrefs.experience = curExp;
+    const curDays = Number(document.getElementById('pf-days-wk')?.value);
+    if (curDays >= 2 && curDays <= 6) state.fitnessPrefs.daysPerWeek = curDays;
+
     const gk = e.target.value;
     state.fitnessPrefs.gymKey = gk;
     state.fitnessPrefs.equipment = (GYM_PROFILES[gk] || GYM_PROFILES.home_bodyweight).mode;
@@ -4859,7 +5384,8 @@ function bindWorkout() {
       else cur.push(area);
       state.fitnessPrefs.focusAreas = cur;
     }
-    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
+    const oldIds = (state.currentWorkout || []).map(ex => ex.id);
+    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset, { shuffle: true, excludeIds: oldIds });
     state.workoutCheckoffs = {}; state.warmupCheckoffs = {}; state.wkWarmupIdx = 0; state.wkWarmupActive = false;
     saveState();
     showToast(state.fitnessPrefs.focusAreas.length ? `Focus set: ${state.fitnessPrefs.focusAreas.join(', ')}` : 'Reset to Balanced round-robin.');
@@ -4876,14 +5402,14 @@ function bindWorkout() {
     saveState(); render();
   }));
   document.getElementById('wk-preset-select')?.addEventListener('change', e => {
+    const oldIds = (state.currentWorkout || []).map(ex => ex.id);
     state.workoutPreset = e.target.value;
-    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
-    state.workoutCheckoffs = {}; state.warmupCheckoffs = {};
+    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset, { shuffle: true, excludeIds: oldIds });
+    state.workoutCheckoffs = {}; state.warmupCheckoffs = {}; state.wkWarmupActive = false; state.wkWarmupIdx = 0;
     saveState(); showToast(`Switched to ${WORKOUT_PRESETS[state.workoutPreset].label}!`); render();
   });
   document.querySelectorAll('[data-wk-mood]').forEach(b => b.addEventListener('click', () => {
     state.workoutCheckinMood = b.dataset.wkMood;
-    state.workoutCheckoffs = {};
     saveState(); render();
   }));
   document.querySelectorAll('[data-wu-toggle]').forEach(el => el.addEventListener('click', () => {
@@ -4900,13 +5426,38 @@ function bindWorkout() {
       if (!state.exSwaps) state.exSwaps = {};
       state.exSwaps[cur.id] = (state.exSwaps[cur.id] || 0) + 1;
     }
-    pool.sort((a, b) => ((state.exSwaps?.[a.id] || 0) - (state.exSwaps?.[b.id] || 0)));
-    const replacement = pool[0];
+    const recSet = new Set(Array.isArray(state.recentWorkoutIds) ? state.recentWorkoutIds : []);
+    const scoredPool = pool.map(ex => ({
+      ex,
+      s: -((state.exSwaps?.[ex.id] || 0) * 3) - (recSet.has(ex.id) ? 10 : 0) + Math.random() * 4
+    })).sort((a, b) => b.s - a.s);
+    const replacement = scoredPool[0].ex;
     const gSpec = getGoalSpec();
-    state.currentWorkout[idx] = { ...replacement, sets: gSpec.sets, reps: gSpec.reps };
+    state.currentWorkout[idx] = { ...replacement, sets: gSpec.sets, reps: isTimedExercise(replacement) ? replacement.reps : gSpec.reps };
     delete state.workoutCheckoffs[cur.id];
     saveState(); showToast(`Swapped to ${replacement.name}`); render();
   }));
+  document.querySelectorAll('[data-remove-ex]').forEach(b => b.addEventListener('click', () => {
+    const idx = Number(b.dataset.removeEx);
+    const removed = state.currentWorkout[idx]; if (!removed) return;
+    const savedChecks = state.workoutCheckoffs?.[removed.id] ? [...state.workoutCheckoffs[removed.id]] : null;
+    const savedLogs = state.setLogs?.[removed.id] ? structuredClone(state.setLogs[removed.id]) : null;
+    state.currentWorkout.splice(idx, 1);
+    delete state.workoutCheckoffs[removed.id];
+    if (state.wkOpenEx) delete state.wkOpenEx[removed.id];
+    saveState();
+    render();
+    showToast(`Removed ${removed.name}.`, () => {
+      state.currentWorkout.splice(Math.min(idx, state.currentWorkout.length), 0, removed);
+      if (savedChecks) state.workoutCheckoffs[removed.id] = savedChecks;
+      if (savedLogs) state.setLogs[removed.id] = savedLogs;
+      saveState(); render();
+    });
+  }));
+  document.getElementById('btn-add-ex')?.addEventListener('click', openAddExerciseModal);
+  document.querySelectorAll('[data-ex-timer-toggle]').forEach(b => b.addEventListener('click', () => toggleExTimer(b.dataset.exTimerToggle)));
+  document.querySelectorAll('[data-ex-timer-reset]').forEach(b => b.addEventListener('click', () => resetExTimer(b.dataset.exTimerReset)));
+  document.querySelectorAll('[data-ex-timer-adj]').forEach(b => b.addEventListener('click', () => adjustExTimer(b.dataset.exTimerAdj, Number(b.dataset.delta) || 0)));
   document.querySelectorAll('[data-ex]').forEach(b => b.addEventListener('click', () => {
     const ex = state.currentWorkout.find(x => x.id === b.dataset.ex); if (!ex) return;
     const c = ensureCheckoffs(ex), si = Number(b.dataset.set); c[si] = !c[si];
@@ -4942,27 +5493,66 @@ function bindWorkout() {
     }
     render();
   });
-  document.querySelectorAll('[data-sl-ex]').forEach(inp => inp.addEventListener('input', () => {
-    const exId = inp.dataset.slEx;
-    const si = Number(inp.dataset.slSet);
-    const field = inp.dataset.slF;
-    if (!state.setLogs) state.setLogs = {};
-    if (!Array.isArray(state.setLogs[exId])) state.setLogs[exId] = [];
-    if (!state.setLogs[exId][si]) state.setLogs[exId][si] = {};
-    state.setLogs[exId][si][field] = inp.value.trim();
-    saveState();
+  document.querySelectorAll('[data-sl-ex]').forEach(inp => {
+    const syncSetInput = (resolveBw) => {
+      const exId = inp.dataset.slEx;
+      const si = Number(inp.dataset.slSet);
+      const field = inp.dataset.slF;
+      if (!state.setLogs) state.setLogs = {};
+      if (!Array.isArray(state.setLogs[exId])) state.setLogs[exId] = [];
+      if (!state.setLogs[exId][si]) state.setLogs[exId][si] = {};
+      let val = inp.value.trim();
+      if (resolveBw && (field === 'w' || field === 'lw' || field === 'rw') && /^(bw|body\s*weight)$/i.test(val)) {
+        const bwLb = getCurrentBodyWeightLb();
+        if (bwLb) {
+          val = bwLb;
+          inp.value = bwLb;
+        }
+      }
+      state.setLogs[exId][si][field] = val;
+      saveState();
+    };
+    inp.addEventListener('input', () => syncSetInput(false));
+    inp.addEventListener('change', () => syncSetInput(true));
+  });
+  document.querySelectorAll('[data-fill-bw]').forEach(btn => btn.addEventListener('click', () => {
+    const exId = btn.dataset.fillBw;
+    const bwLb = getCurrentBodyWeightLb();
+    if (!bwLb) { showToast('Add your current weight in Body or Setup first.'); return; }
+    const ex = (state.currentWorkout || []).find(x => x.id === exId);
+    if (!ex) return;
+    const logs = ensureSetLogs(ex);
+    const uni = isUnilateralExercise(ex);
+    logs.forEach(sl => {
+      if (uni) { sl.lw = bwLb; sl.rw = bwLb; }
+      else { sl.w = bwLb; }
+    });
+    saveState(); showToast(`Filled current bodyweight (${bwLb} lb).`); render();
   }));
   document.querySelectorAll('[data-ex-note]').forEach(inp => inp.addEventListener('change', () => {
     state.exerciseNotes[inp.dataset.exNote] = inp.value.trim(); saveState();
   }));
-  document.getElementById('restart-wk')?.addEventListener('click', () => { state.workoutCheckoffs = {}; state.warmupCheckoffs = {}; stopRestTimer(); saveState(); showToast('Workout restarted.'); render(); });
+  document.getElementById('restart-wk')?.addEventListener('click', () => {
+    state.workoutCheckoffs = {};
+    state.warmupCheckoffs = {};
+    state.wkWarmupActive = false;
+    state.wkWarmupIdx = 0;
+    state.wkOpenEx = {};
+    if (state.setLogs) {
+      (state.currentWorkout || []).forEach(ex => { if (ex?.id) delete state.setLogs[ex.id]; });
+    }
+    stopRestTimer(); stopExTimer();
+    saveState();
+    showToast('Workout reset to a clean slate.');
+    render();
+  });
   document.getElementById('regen-wk')?.addEventListener('click', () => {
     const oldIds = (state.currentWorkout || []).map(ex => ex.id);
     const oldWuIds = getWarmupsForWorkout(state.currentWorkout || []).map(w => w.id).filter(id => id !== 'wu-ramp');
     state.recentWorkoutIds = [...new Set([...oldIds, ...(state.recentWorkoutIds || [])])].slice(0, 18);
     state.recentWarmupIds = [...new Set([...oldWuIds, ...(state.recentWarmupIds || [])])].slice(0, 16);
     state.wuRotateSeed = (Number(state.wuRotateSeed) || 0) + 1;
-    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
+    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset, { shuffle: true, excludeIds: oldIds });
     state.workoutCheckoffs = {}; state.warmupCheckoffs = {}; state.wkWarmupActive = false; state.wkWarmupIdx = 0;
     saveState(); showToast('Fresh workout & warm-up combo generated!'); render();
   });
@@ -5028,9 +5618,13 @@ function bindWorkout() {
     const selGym = document.getElementById('pf-gym-key')?.value || state.fitnessPrefs.gymKey || 'home_bodyweight';
     state.fitnessPrefs.gymKey = selGym;
     state.fitnessPrefs.equipment = (GYM_PROFILES[selGym] || GYM_PROFILES.home_bodyweight).mode;
+    const prevGoalKey = state.fitnessPrefs.goalKey || 'gain_weight';
+    const prevGymKey = state.fitnessPrefs.gymKey || 'home_bodyweight';
+    const oldWorkoutIds = (state.currentWorkout || []).map(ex => ex.id);
     const gk = document.getElementById('pf-goal-key')?.value || 'gain_weight';
     state.fitnessPrefs.goalKey = gk;
     state.fitnessPrefs.goal = (BODY_GOALS[gk] || BODY_GOALS.gain_weight).label;
+    const goalOrGymChanged = (gk !== prevGoalKey) || (selGym !== prevGymKey);
     const wtVal = Number(document.getElementById('pf-weight-lb')?.value);
     state.fitnessPrefs.currentWeightLb = (wtVal >= 60 && wtVal <= 500) ? wtVal : '';
     state.fitnessPrefs.experience = document.getElementById('pf-experience')?.value || 'beginner';
@@ -5042,8 +5636,10 @@ function bindWorkout() {
       state.calorieGoal = personalized.calTarget;
       state.proteinGoal = personalized.proTarget;
     }
-    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset); state.workoutCheckoffs = {}; state.workoutSub = 'session';
-    saveState(); showToast('Workout updated for your equipment.'); render();
+    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset, { shuffle: goalOrGymChanged, excludeIds: goalOrGymChanged ? oldWorkoutIds : [] });
+    state.wuRotateSeed = (Number(state.wuRotateSeed) || 0) + (goalOrGymChanged ? 1 : 0);
+    state.workoutCheckoffs = {}; state.warmupCheckoffs = {}; state.workoutSub = 'session';
+    saveState(); showToast(goalOrGymChanged ? `New workout built for ${(BODY_GOALS[gk] || BODY_GOALS.gain_weight).label}!` : 'Workout preferences saved.'); render();
   });
   const bc = document.getElementById('body-prog-chart');
   if (bc && window.Chart) {
@@ -5056,7 +5652,10 @@ function bindWorkout() {
   }
   document.getElementById('body-log-form')?.addEventListener('submit', e => {
     e.preventDefault();
-    state.bodyProgress.push({ date: document.getElementById('bp-date').value.trim(), weight: Number(document.getElementById('bp-weight').value), waist: Number(document.getElementById('bp-waist').value) || 0 });
+    const w = Number(document.getElementById('bp-weight').value);
+    if (!Number.isFinite(w) || w <= 0) { showToast('Enter a valid weight.'); return; }
+    state.bodyProgress.push({ date: document.getElementById('bp-date').value.trim() || new Date().toLocaleDateString(), weight: w, waist: Number(document.getElementById('bp-waist').value) || 0 });
+    if (w >= 60 && w <= 500) state.fitnessPrefs.currentWeightLb = w;
     addXP(10, 'Body check-in logged'); render();
   });
 }
@@ -5089,15 +5688,16 @@ function autoBreakAssignment(a) {
 }
 
 function viewSchool() {
-  const spread = computeStudySpread();
   const filter = state.schoolFilter || 'all';
+  const spread = computeStudySpread(filter);
   const all = Array.isArray(state.assignments) ? state.assignments : [];
-  const active = all.filter(a => a.status !== 'Submitted' && (filter === 'all' || a.courseId === filter))
+  const scoped = filter === 'all' ? all : all.filter(a => a.courseId === filter);
+  const active = scoped.filter(a => a.status !== 'Submitted')
     .slice().sort((a, b) => (Number(a.dueDays) || 0) - (Number(b.dueDays) || 0));
-  const submitted = all.filter(a => a.status === 'Submitted' && (filter === 'all' || a.courseId === filter));
+  const submitted = scoped.filter(a => a.status === 'Submitted');
 
-  const totalHrs = all.reduce((s, a) => s + (Number(a.estHours) || 0), 0);
-  const doneHrs = all.reduce((s, a) => s + (Number(a.estHours) || 0) * ((a.status === 'Submitted' ? 100 : Number(a.progress) || 0) / 100), 0);
+  const totalHrs = scoped.reduce((s, a) => s + (Number(a.estHours) || 0), 0);
+  const doneHrs = scoped.reduce((s, a) => s + (Number(a.estHours) || 0) * ((a.status === 'Submitted' ? 100 : Number(a.progress) || 0) / 100), 0);
   const wkPct = totalHrs ? Math.min(100, Math.round((doneHrs / totalHrs) * 100)) : 0;
 
   const urgencyBadge = (d, isExam) => {
@@ -5340,6 +5940,20 @@ function bindSchool() {
     const a = state.assignments.find(x => x.id === cb.dataset.scExam);
     if (a) { a.isExam = cb.checked; saveState(); render(); }
   }));
+  const syncAssignFromSteps = (a) => {
+    if (!a || !Array.isArray(a.steps) || !a.steps.length) return;
+    const wasSub = a.status === 'Submitted';
+    const doneCount = a.steps.filter(s => s.done).length;
+    a.progress = Math.round((doneCount / a.steps.length) * 100);
+    if (a.progress === 100) {
+      a.status = 'Submitted';
+      if (!wasSub) addXP(20, `Submitted "${a.title}"!`);
+    } else if (a.progress > 0) {
+      a.status = 'In Progress';
+    } else {
+      a.status = 'Not Started';
+    }
+  };
   document.querySelectorAll('[data-sc-add-step]').forEach(btn => btn.addEventListener('click', () => {
     const id = btn.dataset.scAddStep;
     const inp = document.querySelector(`[data-sc-new-step-inp="${id}"]`);
@@ -5349,12 +5963,14 @@ function bindSchool() {
     if (!a) return;
     if (!Array.isArray(a.steps)) a.steps = [];
     a.steps.push({ text: txt, done: false });
+    syncAssignFromSteps(a);
     saveState(); render();
   }));
   document.querySelectorAll('[data-sc-del-step]').forEach(btn => btn.addEventListener('click', () => {
     const a = state.assignments.find(x => x.id === btn.dataset.scDelStep);
     if (!a || !Array.isArray(a.steps)) return;
     a.steps.splice(Number(btn.dataset.scSi), 1);
+    syncAssignFromSteps(a);
     saveState(); render();
   }));
   document.querySelectorAll('[data-sc-expand]').forEach(b => b.addEventListener('click', () => {
@@ -5380,12 +5996,14 @@ function bindSchool() {
   }));
   document.getElementById('add-assign-form')?.addEventListener('submit', e => {
     e.preventDefault();
+    const title = document.getElementById('assign-title')?.value.trim();
+    if (!title) { showToast('Enter an assignment title.'); return; }
     state.assignments.unshift({
       id: 'a-' + Date.now(),
-      courseId: document.getElementById('assign-course').value,
-      title: document.getElementById('assign-title').value.trim(),
-      dueDays: Number(document.getElementById('assign-days').value) || 0,
-      estHours: Number(document.getElementById('assign-hours').value) || 1,
+      courseId: document.getElementById('assign-course')?.value || (state.courses[0]?.id || ''),
+      title,
+      dueDays: Number(document.getElementById('assign-days')?.value) || 0,
+      estHours: Number(document.getElementById('assign-hours')?.value) || 1,
       progress: 0,
       status: 'Not Started',
       isExam: !!document.getElementById('assign-is-exam')?.checked,
@@ -5397,9 +6015,16 @@ function bindSchool() {
   document.querySelectorAll('[data-prog-assign]').forEach(r => r.addEventListener('input', () => {
     const a = state.assignments.find(x => x.id === r.dataset.progAssign);
     if (!a) return;
-    a.progress = Number(r.value);
-    if (a.progress === 100) a.status = 'Submitted';
-    else if (a.progress > 0 && a.status !== 'In Progress') a.status = 'In Progress';
+    const val = Number(r.value);
+    a.progress = val;
+    if (r.nextElementSibling) r.nextElementSibling.textContent = `${val}%`;
+    if (val === 100) {
+      if (a.status !== 'Submitted') { a.status = 'Submitted'; addXP(20, `Submitted "${a.title}"!`); }
+    } else if (val > 0) {
+      a.status = 'In Progress';
+    } else {
+      a.status = 'Not Started';
+    }
     saveState();
   }));
   document.querySelectorAll('[data-prog-assign]').forEach(r => r.addEventListener('change', () => render()));
@@ -5430,10 +6055,7 @@ function bindSchool() {
     if (!a || !Array.isArray(a.steps)) return;
     const si = Number(cb.dataset.scSi);
     if (a.steps[si]) a.steps[si].done = cb.checked;
-    const doneCount = a.steps.filter(s => s.done).length;
-    a.progress = Math.round((doneCount / a.steps.length) * 100);
-    if (a.progress === 100) a.status = 'Submitted';
-    else if (a.progress > 0) a.status = 'In Progress';
+    syncAssignFromSteps(a);
     saveState(); render();
   }));
   document.querySelectorAll('[data-sc-note]').forEach(ta => ta.addEventListener('input', () => {
@@ -5441,7 +6063,12 @@ function bindSchool() {
     if (a) { a.notes = ta.value; saveState(); }
   }));
   document.querySelectorAll('[data-del-assign]').forEach(b => b.addEventListener('click', () => {
-    state.assignments = state.assignments.filter(x => x.id !== b.dataset.delAssign); saveState(); render();
+    const idx = state.assignments.findIndex(x => x.id === b.dataset.delAssign);
+    const removed = idx >= 0 ? state.assignments[idx] : null;
+    state.assignments = state.assignments.filter(x => x.id !== b.dataset.delAssign);
+    saveState();
+    showToast('Assignment deleted.', removed ? () => { state.assignments.splice(idx, 0, removed); saveState(); render(); } : null);
+    render();
   }));
 
   // Build Chart.js workload spreader when the collapsible opens (or is visible)
@@ -5449,7 +6076,7 @@ function bindSchool() {
     const sc = document.getElementById('study-spread-chart');
     if (!sc || !window.Chart) return;
     if (charts.school) { charts.school.destroy(); charts.school = null; }
-    const spread = computeStudySpread();
+    const spread = computeStudySpread(state.schoolFilter || 'all');
     charts.school = new Chart(sc.getContext('2d'), {
       type: 'bar',
       data: { labels: spread.map(d => d.label), datasets: [{ label: 'Minutes', data: spread.map(d => d.mins), backgroundColor: '#3b6e8c', borderRadius: 6 }] },
@@ -5799,6 +6426,11 @@ function applyImportedBodyMetrics(entries, sourceLabel = 'Apple Health') {
   return added;
 }
 
+function ensureAppleHealthState() {
+  if (!state.appleHealthSync) state.appleHealthSync = { lastBody: '', lastCycle: '', lastFood: '', source: '', foodSummary: null };
+  return state.appleHealthSync;
+}
+
 function applyImportedCycleData(info, sourceLabel = 'Apple Health') {
   if (!info) return false;
   let phase = info.phase || '';
@@ -5815,10 +6447,244 @@ function applyImportedCycleData(info, sourceLabel = 'Apple Health') {
   if (!Array.isArray(state.cycleLog)) state.cycleLog = [];
   const dateLbl = info.date || new Date().toLocaleDateString();
   state.cycleLog.unshift({ date: dateLbl, phase, note: note || `Synced via ${sourceLabel}` });
-  if (!state.appleHealthSync) state.appleHealthSync = { lastBody: '', lastCycle: '', source: '' };
-  state.appleHealthSync.lastCycle = new Date().toLocaleDateString();
-  state.appleHealthSync.source = sourceLabel;
+  const ah = ensureAppleHealthState();
+  ah.lastCycle = new Date().toLocaleDateString();
+  ah.source = sourceLabel;
   return true;
+}
+
+function applyImportedFoodData(summary, sourceLabel = 'Apple Health') {
+  if (!summary) return false;
+  const cal = Math.round(Number(summary.cal) || 0);
+  const protein = Math.round(Number(summary.protein) || 0);
+  const carbs = Math.round(Number(summary.carbs) || 0);
+  const fat = Math.round(Number(summary.fat) || 0);
+  const fiber = Math.round(Number(summary.fiber) || 0);
+  const waterOz = Math.round(Number(summary.waterOz) || 0);
+  const activeBurn = Math.round(Number(summary.activeBurn) || 0);
+  const dateStr = summary.date || new Date().toISOString().slice(0, 10);
+  if (cal <= 0 && protein <= 0 && waterOz <= 0 && activeBurn <= 0) return false;
+
+  const ah = ensureAppleHealthState();
+  ah.lastFood = new Date().toLocaleDateString();
+  ah.source = sourceLabel;
+  ah.foodSummary = { date: dateStr, cal, protein, carbs, fat, fiber, waterOz, activeBurn };
+
+  if (waterOz >= 16) state.bodyCheck.water = true;
+  if (cal > 0 || protein > 0) {
+    const syncId = 'm-ah-' + dateStr;
+    const entry = {
+      id: syncId,
+      name: `Apple Health Nutrition (${dateStr})`,
+      cal, protein, carbs, fat, fiber,
+      cat: 'Snacks',
+      time: sourceLabel.includes('Shortcut') ? 'Shortcut' : 'Synced'
+    };
+    const idx = state.meals.findIndex(m => m.id === syncId);
+    if (idx >= 0) state.meals[idx] = entry;
+    else state.meals.unshift(entry);
+    state.bodyCheck.fed = true;
+  }
+  return true;
+}
+
+// Allow-listed record types per scope so huge exports (900 MB+) skip 99%+ of unrelated XML immediately
+const AH_TYPE_ALLOWLIST = {
+  body: ['HKQuantityTypeIdentifierBodyMass', 'HKQuantityTypeIdentifierWaistCircumference'],
+  cycle: ['HKCategoryTypeIdentifierMenstrualFlow'],
+  food: [
+    'HKQuantityTypeIdentifierDietaryEnergyConsumed',
+    'HKQuantityTypeIdentifierDietaryProtein',
+    'HKQuantityTypeIdentifierDietaryCarbohydrates',
+    'HKQuantityTypeIdentifierDietaryFatTotal',
+    'HKQuantityTypeIdentifierDietaryFiber',
+    'HKQuantityTypeIdentifierDietaryWater',
+    'HKQuantityTypeIdentifierActiveEnergyBurned'
+  ]
+};
+
+function createAppleHealthXmlAccumulator(scope) {
+  const cutoffIso = new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10);
+  const weightByDay = {};
+  const waistByDay = {};
+  const flowDaysSet = new Set();
+  const foodByDay = {};
+  let matched = 0;
+
+  const processRecordTag = (tag) => {
+    const tMatch = tag.match(/type="([^"]+)"/);
+    if (!tMatch) return;
+    const type = tMatch[1];
+    const dMatch = tag.match(/startDate="(\d{4}-\d{2}-\d{2})/);
+    if (!dMatch) return;
+    const day = dMatch[1];
+
+    if (scope === 'body') {
+      if (type !== 'HKQuantityTypeIdentifierBodyMass' && type !== 'HKQuantityTypeIdentifierWaistCircumference') return;
+      const vMatch = tag.match(/value="([\d.]+)"/);
+      if (!vMatch) return;
+      let val = Number(vMatch[1]);
+      if (!Number.isFinite(val)) return;
+      const uMatch = tag.match(/unit="([^"]+)"/);
+      const unit = (uMatch ? uMatch[1] : '').toLowerCase();
+      if (type === 'HKQuantityTypeIdentifierBodyMass') {
+        if (unit === 'kg') val *= 2.20462;
+        weightByDay[day] = Number(val.toFixed(1));
+      } else {
+        if (unit === 'cm') val /= 2.54;
+        else if (unit === 'm') val *= 39.3701;
+        waistByDay[day] = Number(val.toFixed(1));
+      }
+      matched++;
+    } else if (scope === 'cycle') {
+      if (type !== 'HKCategoryTypeIdentifierMenstrualFlow') return;
+      flowDaysSet.add(day);
+      matched++;
+    } else if (scope === 'food') {
+      if (day < cutoffIso) return;
+      const vMatch = tag.match(/value="([\d.]+)"/);
+      if (!vMatch) return;
+      let val = Number(vMatch[1]);
+      if (!Number.isFinite(val) || val <= 0) return;
+      const uMatch = tag.match(/unit="([^"]+)"/);
+      const unit = (uMatch ? uMatch[1] : '').toLowerCase();
+      const bucket = foodByDay[day] || (foodByDay[day] = { cal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0, waterOz: 0, activeBurn: 0 });
+      if (type === 'HKQuantityTypeIdentifierDietaryEnergyConsumed') {
+        if (unit === 'kj') val /= 4.184;
+        bucket.cal += val;
+      } else if (type === 'HKQuantityTypeIdentifierDietaryProtein') {
+        bucket.protein += val;
+      } else if (type === 'HKQuantityTypeIdentifierDietaryCarbohydrates') {
+        bucket.carbs += val;
+      } else if (type === 'HKQuantityTypeIdentifierDietaryFatTotal') {
+        bucket.fat += val;
+      } else if (type === 'HKQuantityTypeIdentifierDietaryFiber') {
+        bucket.fiber += val;
+      } else if (type === 'HKQuantityTypeIdentifierDietaryWater') {
+        if (unit === 'ml') val /= 29.5735;
+        else if (unit === 'l') val *= 33.814;
+        bucket.waterOz += val;
+      } else if (type === 'HKQuantityTypeIdentifierActiveEnergyBurned') {
+        if (unit === 'kj') val /= 4.184;
+        bucket.activeBurn += val;
+      } else {
+        return;
+      }
+      matched++;
+    }
+  };
+
+  const allow = AH_TYPE_ALLOWLIST[scope] || AH_TYPE_ALLOWLIST.body;
+  const feedChunk = (chunkText) => {
+    // Fast pre-scan: skip entire chunk if none of the allow-listed types appear
+    let hasAny = false;
+    for (let i = 0; i < allow.length; i++) {
+      if (chunkText.indexOf(allow[i]) !== -1) { hasAny = true; break; }
+    }
+    if (!hasAny) return;
+    // Scan only <Record ...> tags that contain an allow-listed identifier
+    for (let i = 0; i < allow.length; i++) {
+      const needle = allow[i];
+      let pos = 0;
+      while ((pos = chunkText.indexOf(needle, pos)) !== -1) {
+        const start = chunkText.lastIndexOf('<Record', pos);
+        const end = chunkText.indexOf('>', pos);
+        if (start !== -1 && end !== -1 && start < pos) {
+          processRecordTag(chunkText.slice(start, end + 1));
+        }
+        pos += needle.length;
+      }
+    }
+  };
+
+  const finalize = () => {
+    if (scope === 'body') {
+      const days = Object.keys(weightByDay).sort().slice(-12);
+      const count = applyImportedBodyMetrics(days.map(day => ({ date: day, weight: weightByDay[day], waist: waistByDay[day] || '' })), 'Apple Health XML');
+      return count > 0 ? { ok: true, msg: `Imported ${count} Apple Health body record${count > 1 ? 's' : ''} (${matched} matched)!` } : { ok: false, msg: 'No Body Mass records found in this XML.' };
+    }
+    if (scope === 'cycle') {
+      const uniq = [...flowDaysSet].sort();
+      if (!uniq.length) return { ok: false, msg: 'No Menstrual Flow records found in this XML.' };
+      let latestStart = uniq[uniq.length - 1];
+      for (let i = uniq.length - 2; i >= 0; i--) {
+        const gap = (new Date(uniq[i + 1]) - new Date(uniq[i])) / 86400000;
+        if (gap <= 3) latestStart = uniq[i];
+        else break;
+      }
+      const ok = applyImportedCycleData({ periodStart: latestStart, date: latestStart, note: `Imported from Apple Health XML (${uniq.length} flow logs)` }, 'Apple Health XML');
+      return ok ? { ok: true, msg: `Cycle synced from Apple Health (${state.cyclePhase})!` } : { ok: false, msg: 'Could not compute cycle phase.' };
+    }
+    // food scope: pick today if present, otherwise most recent day with nutrition or burn logs
+    const days = Object.keys(foodByDay).sort();
+    if (!days.length) return { ok: false, msg: 'No recent nutrition, water, or active energy records found in the last 45 days.' };
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const chosenDay = foodByDay[todayIso] ? todayIso : days[days.length - 1];
+    const ok = applyImportedFoodData({ date: chosenDay, ...foodByDay[chosenDay] }, 'Apple Health XML');
+    return ok ? { ok: true, msg: `Food & hydration synced from ${chosenDay} (${matched} records scanned)!` } : { ok: false, msg: 'Could not import nutrition totals.' };
+  };
+
+  return { feedChunk, finalize, getMatched: () => matched };
+}
+
+// Memory-safe streaming reader for huge Apple Health exports (supports 931.9 MB+ files without crashing Safari/Chrome)
+async function streamParseAppleHealthFile(file, scope, onProgress, abortSignal) {
+  const totalBytes = file.size || 1;
+  const CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB slice keeps peak RAM minimal even on 1 GB+ exports
+  const acc = createAppleHealthXmlAccumulator(scope);
+  let carry = '';
+  let bytesRead = 0;
+
+  if (typeof file.stream === 'function' && typeof TextDecoder === 'function') {
+    const reader = file.stream().getReader();
+    const decoder = new TextDecoder('utf-8');
+    try {
+      while (true) {
+        if (abortSignal?.aborted) { try { await reader.cancel(); } catch (_) {} return { ok: false, cancelled: true, msg: 'Import cancelled.' }; }
+        const { value, done } = await reader.read();
+        if (done) break;
+        bytesRead += value.byteLength;
+        const text = carry + decoder.decode(value, { stream: true });
+        const lastGt = text.lastIndexOf('>');
+        if (lastGt !== -1) {
+          acc.feedChunk(text.slice(0, lastGt + 1));
+          carry = text.slice(lastGt + 1);
+          // Safety cap on carry buffer in case of malformed XML
+          if (carry.length > 65536) carry = carry.slice(-4096);
+        } else {
+          carry = text.slice(-4096);
+        }
+        if (onProgress) onProgress(bytesRead, totalBytes, acc.getMatched());
+        // Yield briefly to UI thread every chunk so progress bar stays responsive
+        await new Promise(r => setTimeout(r, 0));
+      }
+      const tail = carry + decoder.decode();
+      if (tail) acc.feedChunk(tail);
+    } catch (err) {
+      return { ok: false, msg: 'Could not stream this file — try the iOS Shortcut link for instant sync.' };
+    }
+  } else {
+    // Sequential Blob.slice() fallback for older browsers (never calls readAsText on whole file)
+    while (bytesRead < totalBytes) {
+      if (abortSignal?.aborted) return { ok: false, cancelled: true, msg: 'Import cancelled.' };
+      const end = Math.min(totalBytes, bytesRead + CHUNK_BYTES);
+      const sliceText = await file.slice(bytesRead, end).text();
+      bytesRead = end;
+      const text = carry + sliceText;
+      const lastGt = text.lastIndexOf('>');
+      if (lastGt !== -1) {
+        acc.feedChunk(text.slice(0, lastGt + 1));
+        carry = text.slice(lastGt + 1);
+        if (carry.length > 65536) carry = carry.slice(-4096);
+      } else {
+        carry = text.slice(-4096);
+      }
+      if (onProgress) onProgress(bytesRead, totalBytes, acc.getMatched());
+      await new Promise(r => setTimeout(r, 0));
+    }
+    if (carry) acc.feedChunk(carry);
+  }
+  return acc.finalize();
 }
 
 function parseAppleHealthPayload(rawText, scope = 'body') {
@@ -5838,6 +6704,18 @@ function parseAppleHealthPayload(rawText, scope = 'body') {
         }));
         const count = applyImportedBodyMetrics(normalized, 'Apple Health JSON');
         return count > 0 ? { ok: true, msg: `Imported ${count} body entr${count > 1 ? 'ies' : 'y'} from Apple Health!` } : { ok: false, msg: 'No valid weight values found in JSON.' };
+      } else if (scope === 'food') {
+        const ok = applyImportedFoodData({
+          date: data.date || new Date().toISOString().slice(0, 10),
+          cal: data.cal ?? data.calories ?? data.energy ?? 0,
+          protein: data.protein ?? data.proteinG ?? 0,
+          carbs: data.carbs ?? 0,
+          fat: data.fat ?? 0,
+          fiber: data.fiber ?? 0,
+          waterOz: data.waterOz ?? data.water ?? 0,
+          activeBurn: data.activeBurn ?? data.activeEnergy ?? 0
+        }, 'Apple Health JSON');
+        return ok ? { ok: true, msg: 'Food & hydration synced from Apple Health!' } : { ok: false, msg: 'Include cal, protein, waterOz, or activeBurn in JSON.' };
       } else {
         const ok = applyImportedCycleData({
           phase: (data.phase || data.cyclePhase || '').toLowerCase(),
@@ -5852,57 +6730,14 @@ function parseAppleHealthPayload(rawText, scope = 'body') {
     }
   }
 
-  // 2) Apple Health export.xml
+  // 2) Apple Health export.xml (for small pasted XML snippets)
   if (txt.includes('<HealthData') || txt.includes('HKQuantityTypeIdentifier') || txt.includes('HKCategoryTypeIdentifier')) {
-    if (scope === 'body') {
-      const weightByDay = {};
-      const waistByDay = {};
-      const recRe = /<Record[^>]+type="(HKQuantityTypeIdentifierBodyMass|HKQuantityTypeIdentifierWaistCircumference)"[^>]+>/g;
-      let m;
-      while ((m = recRe.exec(txt)) !== null) {
-        const tag = m[0];
-        const vMatch = tag.match(/value="([\d.]+)"/);
-        const uMatch = tag.match(/unit="([^"]+)"/);
-        const dMatch = tag.match(/startDate="(\d{4}-\d{2}-\d{2})/);
-        if (!vMatch || !dMatch) continue;
-        let val = Number(vMatch[1]);
-        const unit = (uMatch ? uMatch[1] : '').toLowerCase();
-        const day = dMatch[1];
-        if (m[1].includes('BodyMass')) {
-          if (unit === 'kg') val = val * 2.20462;
-          weightByDay[day] = Number(val.toFixed(1));
-        } else {
-          if (unit === 'cm') val = val / 2.54;
-          else if (unit === 'm') val = val * 39.3701;
-          waistByDay[day] = Number(val.toFixed(1));
-        }
-      }
-      const days = Object.keys(weightByDay).sort().slice(-12);
-      const count = applyImportedBodyMetrics(days.map(day => ({ date: day, weight: weightByDay[day], waist: waistByDay[day] || '' })), 'Apple Health XML');
-      return count > 0 ? { ok: true, msg: `Imported ${count} Apple Health body record${count > 1 ? 's' : ''}!` } : { ok: false, msg: 'No Body Mass records found in this XML.' };
-    } else {
-      const flowDays = [];
-      const recRe = /<Record[^>]+type="HKCategoryTypeIdentifierMenstrualFlow"[^>]+>/g;
-      let m;
-      while ((m = recRe.exec(txt)) !== null) {
-        const dMatch = m[0].match(/startDate="(\d{4}-\d{2}-\d{2})/);
-        if (dMatch) flowDays.push(dMatch[1]);
-      }
-      const uniq = [...new Set(flowDays)].sort();
-      if (!uniq.length) return { ok: false, msg: 'No Menstrual Flow records found in this XML.' };
-      // Find start of the most recent period cluster
-      let latestStart = uniq[uniq.length - 1];
-      for (let i = uniq.length - 2; i >= 0; i--) {
-        const gap = (new Date(uniq[i + 1]) - new Date(uniq[i])) / 86400000;
-        if (gap <= 3) latestStart = uniq[i];
-        else break;
-      }
-      const ok = applyImportedCycleData({ periodStart: latestStart, date: latestStart, note: `Imported from Apple Health XML (${uniq.length} flow logs)` }, 'Apple Health XML');
-      return ok ? { ok: true, msg: `Cycle synced from Apple Health (${state.cyclePhase})!` } : { ok: false, msg: 'Could not compute cycle phase.' };
-    }
+    const acc = createAppleHealthXmlAccumulator(scope);
+    acc.feedChunk(txt);
+    return acc.finalize();
   }
 
-  // 3) Simple CSV or single number (e.g. "2026-12-29, 142.4, 29.5" or "142.4")
+  // 3) Simple CSV / quick manual line
   if (scope === 'body') {
     const lines = txt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const parsed = [];
@@ -5917,6 +6752,13 @@ function parseAppleHealthPayload(rawText, scope = 'body') {
     });
     const count = applyImportedBodyMetrics(parsed, 'Apple Health CSV');
     return count > 0 ? { ok: true, msg: `Imported ${count} entr${count > 1 ? 'ies' : 'y'}!` } : { ok: false, msg: 'Try format: YYYY-MM-DD, weight_lb, waist_in' };
+  } else if (scope === 'food') {
+    const parts = txt.split(/[,\t]+/).map(s => Number(s.trim()));
+    if (parts.length >= 2 && !isNaN(parts[0])) {
+      const ok = applyImportedFoodData({ cal: parts[0], protein: parts[1] || 0, waterOz: parts[2] || 0, activeBurn: parts[3] || 0 }, 'Manual Sync');
+      return ok ? { ok: true, msg: 'Food & hydration synced!' } : { ok: false, msg: 'Try: cal, protein_g, water_oz, active_burn' };
+    }
+    return { ok: false, msg: 'Try JSON or CSV: cal, protein_g, water_oz, active_burn' };
   } else {
     const dateMatch = txt.match(/(\d{4}-\d{2}-\d{2})/);
     if (dateMatch) {
@@ -5948,6 +6790,19 @@ function checkAppleHealthUrlHash() {
       const ok = applyImportedCycleData({ phase: data.phase, periodStart: data.periodStart, date: data.date }, 'iOS Shortcut');
       if (ok) msgs.push(`cycle (${state.cyclePhase})`);
     }
+    if (data.cal || data.calories || data.protein || data.waterOz || data.activeBurn) {
+      const ok = applyImportedFoodData({
+        date: data.date || new Date().toISOString().slice(0, 10),
+        cal: data.cal ?? data.calories ?? 0,
+        protein: data.protein ?? 0,
+        carbs: data.carbs ?? 0,
+        fat: data.fat ?? 0,
+        fiber: data.fiber ?? 0,
+        waterOz: data.waterOz ?? data.water ?? 0,
+        activeBurn: data.activeBurn ?? 0
+      }, 'iOS Shortcut');
+      if (ok) msgs.push('food & hydration');
+    }
     if (msgs.length) {
       saveState();
       if (typeof showToast === 'function') showToast(`Apple Health synced: ${msgs.join(' & ')}`);
@@ -5956,30 +6811,58 @@ function checkAppleHealthUrlHash() {
   } catch (e) {}
 }
 
+let activeAhAbort = null;
+
 function renderAppleHealthCard(scope = 'body') {
+  const ah = ensureAppleHealthState();
   const isBody = scope === 'body';
-  const last = isBody ? (state.appleHealthSync?.lastBody || '') : (state.appleHealthSync?.lastCycle || '');
+  const isFood = scope === 'food';
+  const label = isBody ? 'Body' : isFood ? 'Food & Hydration' : 'Cycle';
+  const last = isBody ? (ah.lastBody || '') : isFood ? (ah.lastFood || '') : (ah.lastCycle || '');
   const baseUrl = (typeof window !== 'undefined' && window.location?.origin) ? `${window.location.origin}${window.location.pathname}` : 'https://adhdlc2.vercel.app/';
   const shortcutTemplate = isBody
     ? `${baseUrl}#health={"weight":142.4,"waist":29.5}`
-    : `${baseUrl}#health={"periodStart":"2026-12-20"}`;
+    : isFood
+      ? `${baseUrl}#health={"cal":1450,"protein":92,"waterOz":48,"activeBurn":420}`
+      : `${baseUrl}#health={"periodStart":"2026-12-20"}`;
   const placeholder = isBody
-    ? 'Paste Apple Health JSON, CSV (YYYY-MM-DD, weight, waist), or just weight...'
-    : 'Paste JSON ({"periodStart":"YYYY-MM-DD"}) or last period start date...';
+    ? 'Paste JSON, CSV (YYYY-MM-DD, weight, waist), or just weight...'
+    : isFood
+      ? 'Paste JSON or CSV (cal, protein_g, water_oz, active_burn)...'
+      : 'Paste JSON ({"periodStart":"YYYY-MM-DD"}) or last period start date...';
+  const foodBadge = (isFood && ah.foodSummary)
+    ? `<div class="text-[11px] px-2.5 py-1.5 rounded-lg surface-muted border border-theme flex flex-wrap gap-x-3 gap-y-0.5">
+        <span>Last Apple Health (${escapeHtml(ah.foodSummary.date)}):</span>
+        <strong>${ah.foodSummary.cal} kcal</strong>
+        <span>${ah.foodSummary.protein}g P</span>
+        ${ah.foodSummary.waterOz ? `<span>${ah.foodSummary.waterOz} oz water</span>` : ''}
+        ${ah.foodSummary.activeBurn ? `<span>${ah.foodSummary.activeBurn} kcal active</span>` : ''}
+      </div>`
+    : '';
 
   return `<details class="card">
     <summary class="px-4 py-3 flex items-center justify-between cursor-pointer list-none select-none">
-      <span class="text-xs font-bold flex items-center gap-2"><i data-lucide="heart-pulse" class="w-4 h-4 text-terra-500"></i>Apple Health Sync (${isBody ? 'Body' : 'Cycle'})</span>
+      <span class="text-xs font-bold flex items-center gap-2"><i data-lucide="heart-pulse" class="w-4 h-4 text-terra-500"></i>Apple Health Sync (${label})</span>
       <span class="text-[11px] font-medium ${last ? 'text-sage-600' : 'text-muted'}">${last ? `Synced ${escapeHtml(last)}` : 'Not synced yet'}</span>
     </summary>
     <div class="px-4 pb-4 space-y-2.5 text-xs">
-      <p class="text-[11px] text-muted leading-snug">Web apps on iPhone can't read Apple HealthKit live without a native iOS wrapper. Import your <strong>Apple Health Export</strong> (<code>export.xml</code> / JSON / CSV) or trigger via an <strong>iOS Shortcut</strong> — 100% private on your device.</p>
+      <p class="text-[11px] text-muted leading-snug">Streams huge exports (even <strong>900 MB–1 GB+</strong> <code>export.xml</code>) in small chunks and keeps <strong>only ${label} records</strong> — discards everything else instantly, 100% on your device. For 1-second daily syncs, use the iOS Shortcut link.</p>
+      ${foodBadge}
       <div class="flex flex-wrap items-center gap-2">
         <label class="px-3 py-1.5 rounded-lg font-semibold bg-accent-soft text-accent cursor-pointer hover:opacity-90">
           Import File (.xml / .json / .csv)
           <input type="file" accept=".xml,.json,.csv,.txt" data-ah-file="${scope}" class="hidden" />
         </label>
         <button type="button" data-ah-copy-url="${escapeHtml(shortcutTemplate)}" class="px-3 py-1.5 rounded-lg font-semibold surface-muted hover:opacity-85">Copy iOS Shortcut Link</button>
+      </div>
+      <div id="ah-progress-${scope}" class="hidden space-y-1 p-2.5 rounded-lg surface-muted border border-theme">
+        <div class="flex items-center justify-between gap-2 text-[11px]">
+          <span id="ah-progress-text-${scope}" class="truncate font-medium">Scanning export...</span>
+          <button type="button" id="ah-cancel-${scope}" class="text-terra-600 font-semibold shrink-0">Cancel</button>
+        </div>
+        <div class="h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+          <div id="ah-progress-bar-${scope}" class="h-full bg-accent rounded-full transition-all" style="width:0%"></div>
+        </div>
       </div>
       <div class="flex gap-2">
         <input type="text" id="ah-paste-${scope}" placeholder="${escapeHtml(placeholder)}" class="flex-1 min-w-0 px-3 py-1.5 rounded-lg text-xs" />
@@ -5992,15 +6875,40 @@ function renderAppleHealthCard(scope = 'body') {
 function bindAppleHealthHandlers(scope = 'body') {
   const fileInp = document.querySelector(`[data-ah-file="${scope}"]`);
   if (fileInp) {
-    fileInp.addEventListener('change', (e) => {
-      const f = e.target.files?.[0]; if (!f) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        const res = parseAppleHealthPayload(String(reader.result || ''), scope);
+    fileInp.addEventListener('change', async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      const isXmlLike = /\.xml$/i.test(f.name) || f.size > 10 * 1024 * 1024;
+
+      if (isXmlLike) {
+        if (activeAhAbort) activeAhAbort.abort();
+        activeAhAbort = new AbortController();
+        const progWrap = document.getElementById(`ah-progress-${scope}`);
+        const progText = document.getElementById(`ah-progress-text-${scope}`);
+        const progBar = document.getElementById(`ah-progress-bar-${scope}`);
+        const cancelBtn = document.getElementById(`ah-cancel-${scope}`);
+        progWrap?.classList.remove('hidden');
+        if (cancelBtn) cancelBtn.onclick = () => activeAhAbort?.abort();
+
+        const res = await streamParseAppleHealthFile(f, scope, (read, total, matched) => {
+          const pct = Math.min(100, Math.round((read / total) * 100));
+          const readMb = (read / (1024 * 1024)).toFixed(1);
+          const totalMb = (total / (1024 * 1024)).toFixed(1);
+          if (progBar) progBar.style.width = `${pct}%`;
+          if (progText) progText.textContent = `Scanning ${pct}% (${readMb}/${totalMb} MB) · ${matched} matched`;
+        }, activeAhAbort.signal);
+        activeAhAbort = null;
+        progWrap?.classList.add('hidden');
+        fileInp.value = '';
         showToast(res.msg);
         if (res.ok) { saveState(); render(); }
-      };
-      reader.readAsText(f);
+      } else {
+        const text = await f.text();
+        fileInp.value = '';
+        const res = parseAppleHealthPayload(text, scope);
+        showToast(res.msg);
+        if (res.ok) { saveState(); render(); }
+      }
     });
   }
   document.querySelector(`[data-ah-import="${scope}"]`)?.addEventListener('click', () => {
@@ -6022,6 +6930,7 @@ function bindAppleHealthHandlers(scope = 'body') {
     });
   });
 }
+
 
 function renderWelCycle() {
   const phases = {
@@ -6094,10 +7003,18 @@ function bindFocus() {
     state.rsdState = { feeling: f, thought: t, reframe: r };
     if (f || r) state.reflections.unshift({ id: 'ref-' + Date.now(), date: new Date().toLocaleDateString(), type: 'RSD Reset', text: `${f ? f + ' → ' : ''}${r || t}` });
     addXP(15, 'RSD reset saved');
+    render();
   });
   document.getElementById('wb-next-prompt')?.addEventListener('click', () => { state.wbPromptIdx = ((state.wbPromptIdx || 0) + 1) % WB_PROMPTS.length; saveState(); render(); });
   document.querySelectorAll('[data-wb-filt]').forEach(b => b.addEventListener('click', () => { state.wbFilter = b.dataset.wbFilt; saveState(); render(); }));
-  document.querySelectorAll('[data-del-ref]').forEach(b => b.addEventListener('click', () => { state.reflections = state.reflections.filter(r => r.id !== b.dataset.delRef); saveState(); render(); }));
+  document.querySelectorAll('[data-del-ref]').forEach(b => b.addEventListener('click', () => {
+    const idx = state.reflections.findIndex(r => r.id === b.dataset.delRef);
+    const removed = idx >= 0 ? state.reflections[idx] : null;
+    state.reflections = state.reflections.filter(r => r.id !== b.dataset.delRef);
+    saveState();
+    showToast('Reflection deleted.', removed ? () => { state.reflections.splice(idx, 0, removed); saveState(); render(); } : null);
+    render();
+  }));
   document.getElementById('wb-save')?.addEventListener('click', () => {
     const txt = document.getElementById('wb-text').value.trim(); if (!txt) return;
     state.reflections.unshift({ id: 'ref-' + Date.now(), date: new Date().toLocaleDateString(), type: 'Workbook', text: txt });
@@ -6124,7 +7041,11 @@ function bindFocus() {
   document.getElementById('sync-cycle-mode')?.addEventListener('click', () => {
     const map = { menstrual: 'survival', follicular: 'standard', ovulatory: 'standard', luteal: 'gentle' };
     state.supportMode = map[state.cyclePhase] || 'standard';
-    saveState(); showToast(`Support Mode set to ${SUPPORT_MODES[state.supportMode].label}.`);
+    if (state.cyclePhase === 'menstrual') state.workoutCheckinMood = 'Low Battery';
+    else if (state.cyclePhase === 'ovulatory' || state.cyclePhase === 'follicular') state.workoutCheckinMood = 'Ready';
+    saveState();
+    showToast(`All tabs synced to ${state.cyclePhase || 'follicular'} (${SUPPORT_MODES[state.supportMode].label} mode).`);
+    render();
   });
   document.getElementById('save-cycle')?.addEventListener('click', () => {
     state.cycleNotes = document.getElementById('cycle-notes').value.trim();
@@ -6247,7 +7168,7 @@ function renderYouCal() {
       </div>
     </div>
     <div><label class="block text-xs font-semibold text-muted mb-1">Brain Pattern</label><select id="cal-brain" class="w-full px-3 py-2 rounded-xl text-sm">${Object.entries(BRAIN_TYPES).map(([k, v]) => `<option value="${k}" ${state.user.brainType === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select></div>
-    <div><label class="block text-xs font-semibold text-muted mb-1">Coaching Style</label><select id="cal-style" class="w-full px-3 py-2 rounded-xl text-sm">${Object.entries(COACHING_STYLES).map(([k, v]) => `<option value="${k}" ${state.user.coachingStyle === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select></div>
+    <div><label class="block text-xs font-semibold text-muted mb-1">Coaching Style</label><select id="cal-style" class="w-full px-3 py-2 rounded-xl text-sm">${Object.entries(COACHING_STYLES).map(([k, v]) => `<option value="${k}" ${state.user.coachingStyle === k ? 'selected' : ''}>${typeof v === 'string' ? v : v.label}</option>`).join('')}</select></div>
     <div class="grid grid-cols-2 gap-3">
       <div><label class="block text-xs font-semibold text-muted mb-1">Medication Check-In</label><select id="cal-med" class="w-full px-3 py-2 rounded-xl text-sm">${['Not logged today', 'Taken', 'Skipped / Off day', 'No meds'].map(v => `<option ${state.user.medCheck === v ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
       <div><label class="block text-xs font-semibold text-muted mb-1">Sleep Goal (hrs)</label><input id="cal-sleep" type="number" step="0.5" value="${state.user.sleepGoalHrs}" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
@@ -6343,7 +7264,14 @@ function bindYou() {
     if (wasAuto) showToast('Manual theme selected — Auto-Theme paused.');
     render();
   }));
-  document.getElementById('s-dark')?.addEventListener('change', e => { state.user.darkMode = e.target.checked; saveState(); render(); });
+  document.getElementById('s-dark')?.addEventListener('change', e => {
+    state.user.darkMode = e.target.checked;
+    if (state.user.autoTheme && resolveAutoTheme().darkMode !== state.user.darkMode) {
+      state.user.autoTheme = false;
+      showToast('Auto-Theme paused so manual Dark Mode stays active.');
+    }
+    saveState(); render();
+  });
   document.getElementById('s-motion')?.addEventListener('change', e => { state.user.reducedMotion = e.target.checked; saveState(); applyThemeAndMotion(); });
   document.getElementById('s-font')?.addEventListener('change', e => { state.user.fontSize = e.target.checked ? 'large' : 'normal'; saveState(); applyThemeAndMotion(); });
   document.getElementById('s-notif')?.addEventListener('change', e => { state.user.notificationsEnabled = e.target.checked; saveState(); showToast('Reminder preference updated.'); });
@@ -6354,6 +7282,7 @@ function bindYou() {
       end: document.getElementById('s-qh-end')?.value || '08:00'
     };
     saveState();
+    if (state.user.autoTheme) render();
   };
   document.getElementById('s-qh-on')?.addEventListener('change', syncQh);
   document.getElementById('s-qh-start')?.addEventListener('change', syncQh);
@@ -6361,16 +7290,19 @@ function bindYou() {
   document.getElementById('export-json')?.addEventListener('click', () => {
     const stamp = new Date().toISOString().slice(0, 10);
     state.lastBackupDate = stamp; saveState();
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const payload = { ...state, avivaBackupVersion: 3, exportedAt: new Date().toISOString() };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `aviva-backup-${stamp}.json`; a.click(); URL.revokeObjectURL(url);
     showToast(`Downloaded aviva-backup-${stamp}.json`); render();
   });
   document.getElementById('import-json')?.addEventListener('click', () => document.getElementById('import-file-input').click());
   document.getElementById('reset-json')?.addEventListener('click', () => showConfirm('Reset all Aviva data?', 'This clears local changes back to starter defaults.', () => {
-    pauseTimer(); stopNoise(); stopBreathing(); stopRestTimer(); stopStretchTimer();
+    pauseTimer(); stopNoise(); stopBreathing(); stopRestTimer(); stopStretchTimer(); stopExTimer();
+    if (typeof stopFoodScannerCamera === 'function') stopFoodScannerCamera();
+    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
     state = structuredClone(DEFAULT_STATE);
-    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
-    saveState(); render(); showToast('Reset complete.');
+    state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset, { shuffle: true });
+    saveState(); applyThemeAndMotion(); render(); showToast('All data reset to starter defaults.');
   }));
 }
 
@@ -6391,49 +7323,46 @@ document.getElementById('import-file-input')?.addEventListener('change', e => {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const p = JSON.parse(String(reader.result));
-      pauseTimer(); stopNoise(); stopBreathing(); stopRestTimer(); stopStretchTimer(); if (typeof stopFoodScannerCamera === 'function') stopFoodScannerCamera();
-      state = {
-        ...structuredClone(DEFAULT_STATE),
-        ...p,
-        user: { ...DEFAULT_STATE.user, ...(p.user || {}) },
-      demographics: { ...DEFAULT_STATE.demographics, ...(p.demographics || {}), lifeStage: Array.isArray(p.demographics?.lifeStage) ? p.demographics.lifeStage : [] },
-        fitnessPrefs: { ...DEFAULT_STATE.fitnessPrefs, ...(p.fitnessPrefs || {}) },
-        timer: { ...DEFAULT_STATE.timer, ...(p.timer || {}), running: false },
-        bodyCheck: { ...DEFAULT_STATE.bodyCheck, ...(p.bodyCheck || {}) },
-        leavePlanner: { ...DEFAULT_STATE.leavePlanner, ...(p.leavePlanner || {}) },
-      workSchedule: p.workSchedule ? { ...DEFAULT_STATE.workSchedule, ...p.workSchedule, shifts: Array.isArray(p.workSchedule.shifts) ? p.workSchedule.shifts : DEFAULT_STATE.workSchedule.shifts } : structuredClone(DEFAULT_STATE.workSchedule),
-      dayBlocks: Array.isArray(p.dayBlocks) && p.dayBlocks.length ? p.dayBlocks : structuredClone(DEFAULT_STATE.dayBlocks),
-        sensoryChecks: { ...DEFAULT_STATE.sensoryChecks, ...(p.sensoryChecks || {}) },
-        hardStop: { ...DEFAULT_STATE.hardStop, ...(p.hardStop || {}) },
-        anchorHabit: { ...DEFAULT_STATE.anchorHabit, ...(p.anchorHabit || {}) },
-        homeCards: { ...DEFAULT_STATE.homeCards, ...(p.homeCards || {}) },
-        rehabExcludes: { ...DEFAULT_STATE.rehabExcludes, ...(p.rehabExcludes || {}) },
-        exerciseNotes: { ...(p.exerciseNotes || {}) },
-        setLogs: { ...(p.setLogs || {}) },
-        exPerfHistory: { ...(p.exPerfHistory || {}) },
-        exSwaps: { ...(p.exSwaps || {}) },
-        exCompletions: { ...(p.exCompletions || {}) },
-      recentWorkoutIds: Array.isArray(p.recentWorkoutIds) ? p.recentWorkoutIds : [],
-      recentWarmupIds: Array.isArray(p.recentWarmupIds) ? p.recentWarmupIds : [],
-        workoutCoach: { ...DEFAULT_STATE.workoutCoach, ...(p.workoutCoach || {}) },
-        appleHealthSync: { ...DEFAULT_STATE.appleHealthSync, ...(p.appleHealthSync || {}) },
-        warmupCheckoffs: { ...(p.warmupCheckoffs || {}) },
-        sixTwelveChecks: { ...(p.sixTwelveChecks || {}) },
-        zenMode: false
-      };
-      if (state.activeTab === 'today') { state.activeTab = 'home'; state.homeSub = 'tasks'; }
-      if (state.activeTab === 'wellness') state.activeTab = 'focus';
-      if (state.activeTab === 'progress') state.activeTab = 'you';
+      const parsed = JSON.parse(String(reader.result));
+      const prevSnapshot = structuredClone(state);
+      const res = normalizeAndMergeState(parsed, state, { isImport: true });
+      if (!res.ok) {
+        showToast("That file doesn't look like an Aviva profile or backup — nothing was changed.");
+        return;
+      }
+      pauseTimer(); stopNoise(); stopBreathing(); stopRestTimer(); stopStretchTimer(); stopExTimer();
+      if (typeof stopFoodScannerCamera === 'function') stopFoodScannerCamera();
+      state = res.state;
       if (!state.currentWorkout || !state.currentWorkout.length) {
         state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
       }
-      saveState(); render(); showToast('Backup imported!');
-    } catch (err) { showToast('Invalid JSON backup file.'); }
+      saveState();
+      applyThemeAndMotion();
+      render();
+      const who = state.user?.name && state.user.name !== 'Friend' ? ` for ${state.user.name}` : '';
+      showToast(`Imported backup${who} (${state.tasks.length} tasks · ${state.meals.length} meals).`, () => {
+        state = prevSnapshot;
+        saveState();
+        applyThemeAndMotion();
+        render();
+        showToast('Import undone — previous data restored.');
+      });
+    } catch (err) {
+      showToast('Invalid JSON file — nothing was changed.');
+    }
   };
   reader.readAsText(file);
+  e.target.value = '';
 });
-const toggleDark = () => { state.user.darkMode = !state.user.darkMode; saveState(); render(); };
+const toggleDark = () => {
+  const eff = getEffectiveThemeInfo();
+  state.user.darkMode = !eff.darkMode;
+  if (state.user.autoTheme && resolveAutoTheme().darkMode !== state.user.darkMode) {
+    state.user.autoTheme = false;
+    showToast('Auto-Theme paused for manual Light/Dark switch.');
+  }
+  saveState(); render();
+};
 document.getElementById('btn-theme-desktop')?.addEventListener('click', toggleDark);
 document.getElementById('btn-theme-mobile')?.addEventListener('click', toggleDark);
 

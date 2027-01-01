@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aviva-shell-v6';
+const CACHE_NAME = 'aviva-shell-v15';
 const ASSETS = [
   '/',
   '/index.html',
