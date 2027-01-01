@@ -311,7 +311,9 @@ const DEFAULT_STATE = {
     goal: 'Gain Weight & Build Mass',
     groups: ['Legs', 'Push', 'Pull', 'Core'],
     focusAreas: [], // up to 2 individual areas: Legs | Glutes | Chest | Shoulders | Back | Arms | Core
-    exercisesPerDay: 6
+    exercisesPerDay: 'auto',
+    currentWeightLb: '',
+    targetWeightLb: ''
   },
   tasks: [
     { id: 't1', title: 'Draft outline for weekly project', energy: 2, minutes: 20, priority: 'urgent', done: false, steps: [{ id: 's1', text: 'Open doc & write title only', done: true }, { id: 's2', text: 'Jot 3 messy bullets', done: false }] },
@@ -974,12 +976,29 @@ function getPersonalizedTargets(prefs) {
     proTarget = proTarget + 10;
   }
 
-  const recCount = base.recommendedCount || 5;
-  const totalHardSets = recCount * adjSets;
-  const expLabel = exp === 'beginner' ? 'Beginner' : exp === 'advanced' ? 'Advanced' : 'Intermediate';
-  const sessionVolNote = `${recCount} exercises × ${adjSets} sets = ${totalHardSets} hard sets (${expLabel}, ${days}×/wk)`;
+  // Science-based exercise count per session (ACSM, NSCA, ISSN & kinesiology volume thresholds)
+  let recCount = base.recommendedCount || 5;
+  const countFactors = [base.label];
+  if (exp === 'beginner') { recCount = Math.max(4, recCount - 1); countFactors.push('Beginner recovery'); }
+  else if (exp === 'advanced' && (k === 'gain_weight' || k === 'build_muscle')) { recCount = Math.min(7, recCount + 1); countFactors.push('Advanced capacity'); }
+  if (days <= 2) { recCount = Math.min(7, recCount + 1); countFactors.push('2×/wk full-body coverage'); }
+  else if (days >= 5) { recCount = Math.max(4, recCount - 1); countFactors.push(`${days}×/wk fatigue cap`); }
+  if (ageB === 'older_55_plus' || ageB === 'teen_13_17') {
+    recCount = Math.min(5, recCount);
+    countFactors.push(ageB === 'older_55_plus' ? '55+ joint recovery' : 'Youth movement quality');
+  }
+  const activeRehabCount = (typeof state !== 'undefined' && state.rehabExcludes) ? Object.values(state.rehabExcludes).filter(Boolean).length : 0;
+  if (activeRehabCount >= 2) { recCount = Math.min(5, recCount); countFactors.push('Rehab load cap'); }
+  recCount = Math.max(4, Math.min(7, recCount));
 
-  return { ...base, sets: adjSets, calTarget, proTarget, recommendedCount: recCount, sessionVolNote, currentWeightLb: wt, experience: exp, daysPerWeek: days };
+  const isAutoCount = !p.exercisesPerDay || p.exercisesPerDay === 'auto';
+  const effectiveCount = isAutoCount ? recCount : Math.max(3, Math.min(8, Number(p.exercisesPerDay) || recCount));
+  const totalHardSets = effectiveCount * adjSets;
+  const expLabel = exp === 'beginner' ? 'Beginner' : exp === 'advanced' ? 'Advanced' : 'Intermediate';
+  const sessionVolNote = `${effectiveCount} exercises × ${adjSets} sets = ${totalHardSets} hard sets (${expLabel}, ${days}×/wk)`;
+  const countRationale = `ACSM / NSCA / ISSN optimal: ${recCount} moves × ${adjSets} sets (${recCount * adjSets} quality sets, ~${Math.round((recCount * adjSets * (base.restSecs + 40)) / 60)} min) — tuned for ${countFactors.join(' · ')} to maximize stimulus without junk volume.`;
+
+  return { ...base, sets: adjSets, calTarget, proTarget, recommendedCount: recCount, effectiveCount, isAutoCount, sessionVolNote, countRationale, currentWeightLb: wt, experience: exp, daysPerWeek: days };
 }
 
 // NSCA RAMP sequence using singular, separate warm-up exercises matched to today's individual muscle groups
@@ -1604,7 +1623,7 @@ function generateWorkoutRoundRobin(prefs, presetKey, opts = {}) {
   const eq = prefs.equipment || 'bodyweight';
   const groups = preset.groups || prefs.groups || ['Legs', 'Push', 'Pull', 'Core'];
   const gSpecForCount = getPersonalizedTargets(prefs);
-  const target = preset.count ? preset.count : (gSpecForCount.recommendedCount || Number(prefs.exercisesPerDay) || 6);
+  const target = preset.count ? preset.count : gSpecForCount.effectiveCount;
   const pool = getAllowedPool(prefs);
   const fallbackPool = pool.length ? pool : EXERCISE_DB.filter(ex => eq === 'bodyweight' ? ex.equipment === 'bodyweight' : true);
 
@@ -2189,7 +2208,9 @@ function getMacroTargets() {
   const fat = Math.round((cal * 0.28) / 9);
   const carbs = Math.max(50, Math.round((cal - protein * 4 - fat * 9) / 4));
   const fiber = Math.max(20, Math.round((cal / 1000) * 14));
-  return { cal, protein, carbs, fat, fiber, auto, goalLabel: g.label, weightLb: g.currentWeightLb };
+  const tw = Number(state.fitnessPrefs?.targetWeightLb);
+  const targetWeightLb = (Number.isFinite(tw) && tw >= 60 && tw <= 500) ? Number(tw.toFixed(1)) : null;
+  return { cal, protein, carbs, fat, fiber, auto, goalLabel: g.label, weightLb: g.currentWeightLb, targetWeightLb };
 }
 
 function getMealsTotals() {
@@ -4136,7 +4157,7 @@ function viewMeals() {
       <section class="card p-5 space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span class="px-2.5 py-0.5 rounded-full font-semibold ${targets.auto ? 'bg-sage-500/15 text-sage-700 dark:text-emerald-300' : 'surface-muted text-muted'}">
-            ${targets.auto ? `Synced to Body Goal: ${escapeHtml(targets.goalLabel)}${targets.weightLb ? ` · ${targets.weightLb} lb` : ''}` : 'Custom manual targets'}
+            ${targets.auto ? `Synced to Body Goal: ${escapeHtml(targets.goalLabel)}${targets.weightLb ? ` · ${targets.weightLb} lb` : ''}${targets.targetWeightLb ? ` → Goal ${targets.targetWeightLb} lb` : ''}` : 'Custom manual targets'}
           </span>
           <button type="button" data-meals-sub="prefs" class="text-accent font-semibold hover:underline">Adjust goal →</button>
         </div>
@@ -4319,6 +4340,10 @@ function renderMealsPrefs() {
       <select id="nut-body-goal" class="w-full px-3 py-2 rounded-xl text-sm">
         ${Object.entries(BODY_GOALS).map(([k, v]) => `<option value="${k}" ${gKey === k ? 'selected' : ''}>${escapeHtml(v.label)}</option>`).join('')}
       </select>
+    </div>
+    <div class="grid grid-cols-2 gap-3">
+      <div><label class="block text-xs font-semibold text-muted mb-1">Current Weight (lb)</label><input id="nut-cur-wt" type="number" step="0.5" min="60" max="500" value="${escapeHtml(state.fitnessPrefs?.currentWeightLb || t.weightLb || '')}" placeholder="e.g. 155" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
+      <div><label class="block text-xs font-semibold text-muted mb-1">Goal Weight (lb)</label><input id="nut-target-wt" type="number" step="0.5" min="60" max="500" value="${escapeHtml(state.fitnessPrefs?.targetWeightLb || '')}" placeholder="e.g. 145" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
     </div>
     <div class="grid grid-cols-2 gap-3">
       <div><label class="block text-xs font-semibold text-muted mb-1">Daily Calories${auto ? ' (auto)' : ''}</label><input id="nut-cal" type="number" value="${t.cal}" ${auto ? 'disabled' : ''} class="w-full px-3 py-2 rounded-xl text-sm ${auto ? 'opacity-70' : ''}" /></div>
@@ -4828,7 +4853,22 @@ function bindMeals() {
       render();
     }
   });
+  document.getElementById('nut-cur-wt')?.addEventListener('change', e => {
+    const w = Number(e.target.value);
+    state.fitnessPrefs.currentWeightLb = (w >= 60 && w <= 500) ? w : '';
+    syncNutritionFromBodyGoals();
+    saveState(); render();
+  });
+  document.getElementById('nut-target-wt')?.addEventListener('change', e => {
+    const tw = Number(e.target.value);
+    state.fitnessPrefs.targetWeightLb = (tw >= 60 && tw <= 500) ? tw : '';
+    saveState(); showToast(tw >= 60 && tw <= 500 ? `Goal weight set to ${tw} lb.` : 'Goal weight cleared.'); render();
+  });
   document.getElementById('save-nut-prefs')?.addEventListener('click', () => {
+    const cw = Number(document.getElementById('nut-cur-wt')?.value);
+    if (cw >= 60 && cw <= 500) state.fitnessPrefs.currentWeightLb = cw;
+    const tw = Number(document.getElementById('nut-target-wt')?.value);
+    state.fitnessPrefs.targetWeightLb = (tw >= 60 && tw <= 500) ? tw : '';
     const auto = !!document.getElementById('nut-auto-sync')?.checked;
     state.nutritionAutoSync = auto;
     if (auto) {
@@ -5203,7 +5243,35 @@ function renderWk61225() {
 function renderWkBody() {
   const metric = state.bodyMetric || 'weight';
   const trend = getBodyTrendCoaching();
+  const curW = Number(getCurrentBodyWeightLb()) || 0;
+  const targetW = Number(state.fitnessPrefs?.targetWeightLb) || 0;
+  const hasGoal = targetW >= 60 && targetW <= 500;
+  const startW = (state.bodyProgress || []).find(x => Number(x.weight) >= 60)?.weight || curW;
+  let goalPct = 0, deltaText = '';
+  if (hasGoal && curW) {
+    const diff = Number((targetW - curW).toFixed(1));
+    if (Math.abs(diff) <= 0.5) { goalPct = 100; deltaText = 'At goal weight!'; }
+    else {
+      deltaText = `${Math.abs(diff)} lb to ${diff > 0 ? 'gain' : 'lose'}`;
+      const totalSpan = Math.abs(targetW - Number(startW || curW));
+      const moved = (targetW > Number(startW || curW)) ? (curW - Number(startW || curW)) : (Number(startW || curW) - curW);
+      goalPct = totalSpan > 0 ? Math.max(0, Math.min(100, Math.round((moved / totalSpan) * 100))) : 0;
+    }
+  }
   return `
+    <section class="card p-4 space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="text-sm font-bold">Weight Goal</h3>
+          <p class="text-xs text-muted">${hasGoal && curW ? `Current <strong>${curW} lb</strong> → Goal <strong>${targetW} lb</strong> · <span class="text-accent font-semibold">${escapeHtml(deltaText)}</span>` : 'Set a target weight to track your progress on the chart.'}</p>
+        </div>
+        <form id="bp-goal-form" class="flex items-center gap-1.5">
+          <input id="bp-goal-input" type="number" step="0.5" min="60" max="500" value="${hasGoal ? targetW : ''}" placeholder="Goal lb" class="w-24 px-2.5 py-1.5 rounded-lg text-xs tabular-nums" />
+          <button type="submit" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-accent text-white">Save</button>
+        </form>
+      </div>
+      ${hasGoal && curW ? `<div class="progress-bar-track h-2"><div class="h-full bg-sage-500 rounded-full transition-all" style="width:${goalPct}%"></div></div>` : ''}
+    </section>
     ${trend ? `<section class="card px-4 py-3 flex items-center justify-between gap-3 border-l-4 ${trend.status === 'good' ? 'border-l-sage-500' : 'border-l-warm-500'}">
       <div class="text-xs text-muted min-w-0"><strong class="text-slate-800 dark:text-slate-100">Coach trend:</strong> ${escapeHtml(trend.text)}</div>
       ${trend.delta ? `<button type="button" id="bp-apply-cal-delta" data-cal-delta="${trend.delta}" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-accent text-white shrink-0">${trend.delta > 0 ? '+' : ''}${trend.delta} kcal</button>` : ''}
@@ -5265,10 +5333,14 @@ function renderWkPrefs() {
       </select>
       <p class="text-[11px] text-muted mt-1">${escapeHtml(getGoalSpec().tip)}</p>
     </div>
-    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
       <div>
         <label class="block text-xs font-semibold text-muted mb-1">Current Weight (lb)</label>
-        <input id="pf-weight-lb" type="number" step="0.5" min="60" max="500" value="${escapeHtml(state.fitnessPrefs.currentWeightLb || '')}" placeholder="e.g. 140" class="w-full px-3 py-2 rounded-xl text-sm" />
+        <input id="pf-weight-lb" type="number" step="0.5" min="60" max="500" value="${escapeHtml(state.fitnessPrefs.currentWeightLb || '')}" placeholder="e.g. 155" class="w-full px-3 py-2 rounded-xl text-sm" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-muted mb-1">Goal Weight (lb)</label>
+        <input id="pf-target-weight-lb" type="number" step="0.5" min="60" max="500" value="${escapeHtml(state.fitnessPrefs.targetWeightLb || '')}" placeholder="e.g. 145" class="w-full px-3 py-2 rounded-xl text-sm" />
       </div>
       <div>
         <label class="block text-xs font-semibold text-muted mb-1">Experience Level</label>
@@ -5290,7 +5362,14 @@ function renderWkPrefs() {
       <input id="pf-sync-nut" type="checkbox" checked class="rounded" />
       <span>Also sync Fuel & Meals targets to this goal (${getGoalSpec().calTarget} kcal / ${getGoalSpec().proTarget}g P)</span>
     </label>
-    <div><label class="block text-xs font-semibold text-muted mb-1">Default Exercises per Day</label><select id="pf-cnt" class="w-full px-3 py-2.5 rounded-xl text-sm">${[4, 6, 8].map(n => `<option value="${n}" ${state.fitnessPrefs.exercisesPerDay === n ? 'selected' : ''}>${n} exercises</option>`).join('')}</select></div>
+    <div>
+      <label class="block text-xs font-semibold text-muted mb-1">Exercises per Session</label>
+      <select id="pf-cnt" class="w-full px-3 py-2.5 rounded-xl text-sm">
+        <option value="auto" ${(!state.fitnessPrefs.exercisesPerDay || state.fitnessPrefs.exercisesPerDay === 'auto') ? 'selected' : ''}>Auto — Science-Based (${getGoalSpec().recommendedCount} exercises)</option>
+        ${[[4, '4 exercises (Minimal / Heavy CNS)'], [5, '5 exercises (Balanced Strength &amp; Fat Loss)'], [6, '6 exercises (Standard Hypertrophy)'], [7, '7 exercises (Conditioning / High Volume)'], [8, '8 exercises (Extended Session)']].map(([n, lbl]) => `<option value="${n}" ${Number(state.fitnessPrefs.exercisesPerDay) === n ? 'selected' : ''}>${lbl}</option>`).join('')}
+      </select>
+      <p class="text-[11px] text-muted mt-1 leading-snug">${escapeHtml(getGoalSpec().countRationale)}</p>
+    </div>
     <div><span class="block text-xs font-semibold text-muted mb-1.5">Active Rehab Filters</span><div class="flex flex-wrap gap-1.5">${Object.entries(rx).filter(([,v]) => v).map(([k]) => `<span class="text-[11px] px-2.5 py-0.5 rounded-full bg-terra-500/15 text-terra-600 capitalize">${k}</span>`).join('') || `<span class="text-xs text-muted">None active</span>`}</div></div>
     <details class="pt-3 border-t border-theme">
       <summary class="flex items-center justify-between cursor-pointer list-none select-none text-xs font-bold py-1">
@@ -5599,6 +5678,8 @@ function bindWorkout() {
     if (curGoal && BODY_GOALS[curGoal]) { state.fitnessPrefs.goalKey = curGoal; state.fitnessPrefs.goal = BODY_GOALS[curGoal].label; }
     const curWt = Number(document.getElementById('pf-weight-lb')?.value);
     if (curWt >= 60 && curWt <= 500) state.fitnessPrefs.currentWeightLb = curWt;
+    const curTargetWt = Number(document.getElementById('pf-target-weight-lb')?.value);
+    if (curTargetWt >= 60 && curTargetWt <= 500) state.fitnessPrefs.targetWeightLb = curTargetWt;
     const curExp = document.getElementById('pf-experience')?.value;
     if (curExp) state.fitnessPrefs.experience = curExp;
     const curDays = Number(document.getElementById('pf-days-wk')?.value);
@@ -5864,10 +5945,12 @@ function bindWorkout() {
     const goalOrGymChanged = (gk !== prevGoalKey) || (selGym !== prevGymKey);
     const wtVal = Number(document.getElementById('pf-weight-lb')?.value);
     state.fitnessPrefs.currentWeightLb = (wtVal >= 60 && wtVal <= 500) ? wtVal : '';
+    const targetWtVal = Number(document.getElementById('pf-target-weight-lb')?.value);
+    state.fitnessPrefs.targetWeightLb = (targetWtVal >= 60 && targetWtVal <= 500) ? targetWtVal : '';
     state.fitnessPrefs.experience = document.getElementById('pf-experience')?.value || 'beginner';
     state.fitnessPrefs.daysPerWeek = Number(document.getElementById('pf-days-wk')?.value) || 3;
     const pfCnt = document.getElementById('pf-cnt');
-    if (pfCnt) state.fitnessPrefs.exercisesPerDay = Number(pfCnt.value) || 6;
+    if (pfCnt) state.fitnessPrefs.exercisesPerDay = pfCnt.value === 'auto' ? 'auto' : (Number(pfCnt.value) || 'auto');
     const personalized = getPersonalizedTargets(state.fitnessPrefs);
     if (document.getElementById('pf-sync-nut')?.checked) {
       state.calorieGoal = personalized.calTarget;
@@ -5881,12 +5964,23 @@ function bindWorkout() {
   const bc = document.getElementById('body-prog-chart');
   if (bc && window.Chart) {
     const metric = state.bodyMetric || 'weight';
+    const bodyDatasets = [{ label: metric === 'weight' ? 'Weight (lb)' : 'Waist (in)', data: state.bodyProgress.map(x => x[metric] || null), borderColor: metric === 'weight' ? '#3b6e8c' : '#4d8b7a', backgroundColor: metric === 'weight' ? 'rgba(59,110,140,0.12)' : 'rgba(77,139,122,0.12)', tension: 0.3, fill: true }];
+    const goalWNum = Number(state.fitnessPrefs?.targetWeightLb);
+    if (metric === 'weight' && goalWNum >= 60 && goalWNum <= 500 && state.bodyProgress.length) {
+      bodyDatasets.push({ label: `Goal (${goalWNum} lb)`, data: state.bodyProgress.map(() => goalWNum), borderColor: '#4d8b7a', borderDash: [6, 4], pointRadius: 0, fill: false });
+    }
     charts.body = new Chart(bc.getContext('2d'), {
       type: 'line',
-      data: { labels: state.bodyProgress.map(x => x.date), datasets: [{ label: metric === 'weight' ? 'Weight (lb)' : 'Waist (in)', data: state.bodyProgress.map(x => x[metric] || null), borderColor: metric === 'weight' ? '#3b6e8c' : '#4d8b7a', backgroundColor: metric === 'weight' ? 'rgba(59,110,140,0.12)' : 'rgba(77,139,122,0.12)', tension: 0.3, fill: true }] },
+      data: { labels: state.bodyProgress.map(x => x.date), datasets: bodyDatasets },
       options: { responsive: true, maintainAspectRatio: false }
     });
   }
+  document.getElementById('bp-goal-form')?.addEventListener('submit', e => {
+    e.preventDefault();
+    const tw = Number(document.getElementById('bp-goal-input')?.value);
+    state.fitnessPrefs.targetWeightLb = (tw >= 60 && tw <= 500) ? tw : '';
+    saveState(); showToast(tw >= 60 && tw <= 500 ? `Goal weight saved (${tw} lb)!` : 'Goal weight cleared.'); render();
+  });
   document.getElementById('body-log-form')?.addEventListener('submit', e => {
     e.preventDefault();
     const w = Number(document.getElementById('bp-weight').value);
