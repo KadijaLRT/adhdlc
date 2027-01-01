@@ -274,8 +274,10 @@ const DEFAULT_STATE = {
   activeDays: 3,
   hydration: 3,
   hydrationGoal: 8,
+  nutritionAutoSync: true,
   calorieGoal: 2450,
   proteinGoal: 135,
+  _savedAt: 0,
   dietaryNotes: 'No strict bans — sausage, almonds & pecans welcome.',
   fuelFilter: 'all',     // 'all' | 'safe'
   savedMeals: [],        // user-favorited meals for 1-tap logging
@@ -516,7 +518,7 @@ function normalizeAndMergeState(rawInput, baseState, opts = {}) {
   // Copy safe primitive top-level fields from p over base
   const scalarKeys = [
     'energy', 'supportMode', 'mood', 'homeCustomizeOpen', 'momentumXP', 'activeDays',
-    'hydration', 'hydrationGoal', 'calorieGoal', 'proteinGoal', 'dietaryNotes', 'fuelFilter',
+    'hydration', 'hydrationGoal', 'nutritionAutoSync', 'calorieGoal', 'proteinGoal', 'dietaryNotes', 'fuelFilter', '_savedAt',
     'activeTab', 'homeSub', 'todaySub', 'mealsSub', 'workoutSub', 'focusSub', 'youSub',
     'filterByEnergy', 'activeRoutine', 'parkingLot', 'breathPattern', 'wbFilter', 'wbPromptIdx',
     'workoutLogCount', 'workoutCheckinMood', 'workoutPreset', 'wkWarmupActive', 'wkWarmupIdx',
@@ -602,6 +604,67 @@ function normalizeAndMergeState(rawInput, baseState, opts = {}) {
   return { ok: true, state: base, recognizedKeys };
 }
 
+const AvivaDB = (() => {
+  const DB_NAME = 'aviva_durable_db';
+  const STORE = 'snapshots';
+  let dbPromise = null;
+  const open = () => {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (e) { resolve(null); }
+    });
+    return dbPromise;
+  };
+  return {
+    async put(key, val) {
+      const db = await open();
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE, 'readwrite');
+          tx.objectStore(STORE).put(val, key);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (e) { resolve(false); }
+      });
+    },
+    async get(key) {
+      const db = await open();
+      if (!db) return null;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE, 'readonly');
+          const req = tx.objectStore(STORE).get(key);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => resolve(null);
+        } catch (e) { resolve(null); }
+      });
+    },
+    async clear() {
+      const db = await open();
+      if (!db) return;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE, 'readwrite');
+          tx.objectStore(STORE).clear();
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch (e) { resolve(); }
+      });
+    }
+  };
+})();
+
+let loadedFromLocalStorage = false;
 function loadState() {
   try {
     let raw = localStorage.getItem(STORAGE_KEY);
@@ -611,10 +674,23 @@ function loadState() {
         if (legacy) { raw = legacy; break; }
       }
     }
+    if (!raw && typeof localStorage.length === 'number') {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && /^aviva/i.test(k)) {
+          const cand = localStorage.getItem(k);
+          if (cand && cand.startsWith('{')) { raw = cand; break; }
+        }
+      }
+    }
     if (!raw) return structuredClone(DEFAULT_STATE);
     const parsed = JSON.parse(raw);
     const res = normalizeAndMergeState(parsed, DEFAULT_STATE, { isImport: false });
-    return res.ok ? res.state : structuredClone(DEFAULT_STATE);
+    if (res.ok) {
+      loadedFromLocalStorage = true;
+      return res.state;
+    }
+    return structuredClone(DEFAULT_STATE);
   } catch (e) {
     return structuredClone(DEFAULT_STATE);
   }
@@ -626,11 +702,49 @@ let charts = {};
 let audioCtx = null, noiseNode = null, noiseGain = null;
 let confirmCallback = null;
 
-// Initial workout populated after constants load (at boot)
+function serializeStateSnapshot() {
+  return JSON.stringify({ ...state, timer: { ...state.timer, running: false } });
+}
 
 function saveState() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, timer: { ...state.timer, running: false } })); } catch (e) {}
+  state._savedAt = Date.now();
+  const snap = serializeStateSnapshot();
+  try { localStorage.setItem(STORAGE_KEY, snap); } catch (e) {}
+  try { AvivaDB.put('current', snap); } catch (e) {}
   updateGlobalCounters();
+}
+
+async function hydrateFromDurableStore() {
+  try {
+    if (navigator?.storage?.persist) navigator.storage.persist().catch(() => {});
+  } catch (e) {}
+  try {
+    const idbRaw = await AvivaDB.get('current');
+    if (idbRaw) {
+      const parsed = typeof idbRaw === 'string' ? JSON.parse(idbRaw) : idbRaw;
+      const idbTs = Number(parsed?._savedAt) || 0;
+      const localTs = Number(state?._savedAt) || 0;
+      const shouldRestore = !loadedFromLocalStorage || (idbTs > localTs);
+      if (shouldRestore) {
+        const res = normalizeAndMergeState(parsed, DEFAULT_STATE, { isImport: false });
+        if (res.ok) {
+          state = res.state;
+          if (!state.currentWorkout || !state.currentWorkout.length) {
+            state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
+          }
+          try { localStorage.setItem(STORAGE_KEY, serializeStateSnapshot()); } catch (e) {}
+          loadedFromLocalStorage = true;
+          applyThemeAndMotion();
+          render();
+          return true;
+        }
+      }
+    }
+    if (loadedFromLocalStorage) {
+      AvivaDB.put('current', serializeStateSnapshot());
+    }
+  } catch (e) {}
+  return false;
 }
 
 function addXP(amount, reason) {
@@ -824,7 +938,11 @@ function getPersonalizedTargets(prefs) {
   const p = prefs || state.fitnessPrefs || {};
   const k = p.goalKey || 'gain_weight';
   const base = BODY_GOALS[k] || BODY_GOALS.gain_weight;
-  const wt = Number(p.currentWeightLb) > 60 && Number(p.currentWeightLb) < 500 ? Number(p.currentWeightLb) : null;
+  let wt = Number(p.currentWeightLb) > 60 && Number(p.currentWeightLb) < 500 ? Number(p.currentWeightLb) : null;
+  if (!wt && typeof state !== 'undefined' && Array.isArray(state.bodyProgress)) {
+    const bpEntries = state.bodyProgress.filter(x => Number(x.weight) > 60 && Number(x.weight) < 500);
+    if (bpEntries.length) wt = Number(bpEntries[bpEntries.length - 1].weight);
+  }
   const exp = p.experience || 'beginner';
   const days = Math.max(2, Math.min(6, Number(p.daysPerWeek) || 3));
 
@@ -2056,13 +2174,22 @@ function normalizeMealCat(cat) {
   return 'Snacks';
 }
 
+function syncNutritionFromBodyGoals() {
+  if (state.nutritionAutoSync === false) return;
+  const g = getPersonalizedTargets(state.fitnessPrefs);
+  state.calorieGoal = g.calTarget;
+  state.proteinGoal = g.proTarget;
+}
+
 function getMacroTargets() {
-  const cal = Math.max(1200, Number(state.calorieGoal) || 2450);
-  const protein = Math.max(60, Number(state.proteinGoal) || 135);
+  const auto = state.nutritionAutoSync !== false;
+  const g = getPersonalizedTargets(state.fitnessPrefs);
+  const cal = Math.max(1200, auto ? g.calTarget : (Number(state.calorieGoal) || g.calTarget || 2000));
+  const protein = Math.max(60, auto ? g.proTarget : (Number(state.proteinGoal) || g.proTarget || 120));
   const fat = Math.round((cal * 0.28) / 9);
   const carbs = Math.max(50, Math.round((cal - protein * 4 - fat * 9) / 4));
   const fiber = Math.max(20, Math.round((cal / 1000) * 14));
-  return { cal, protein, carbs, fat, fiber };
+  return { cal, protein, carbs, fat, fiber, auto, goalLabel: g.label, weightLb: g.currentWeightLb };
 }
 
 function getMealsTotals() {
@@ -2085,6 +2212,34 @@ function syncMealConsistency(totals) {
   if (last) { last.hit = hit; last.pct = Math.min(100, calPct); }
 }
 
+function defaultDueDateIso(offsetDays = 3) {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + (Number(offsetDays) || 0));
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getAssignDueDays(a) {
+  if (!a) return 0;
+  if (a.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(String(a.dueDate))) {
+    const [y, m, d] = String(a.dueDate).split('-').map(Number);
+    const due = new Date(y, m - 1, d);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return Math.round((due.getTime() - today.getTime()) / 86400000);
+  }
+  return Number(a.dueDays) || 0;
+}
+
+function formatDueDateShort(a) {
+  if (!a?.dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(String(a.dueDate))) return '';
+  const [y, m, d] = String(a.dueDate).split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
 function computeStudySpread(courseFilter = 'all') {
   const days = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(); d.setDate(d.getDate() + i);
@@ -2094,7 +2249,7 @@ function computeStudySpread(courseFilter = 'all') {
     if (a.status === 'Submitted') return;
     if (courseFilter && courseFilter !== 'all' && a.courseId !== courseFilter) return;
     const rem = Math.max(0, (Number(a.estHours) || 0) * 60 * (1 - (Number(a.progress) || 0) / 100));
-    const span = Math.max(1, Math.min(7, Number(a.dueDays) || 1));
+    const span = Math.max(1, Math.min(7, getAssignDueDays(a) || 1));
     for (let i = 0; i < span; i++) days[i].mins += rem / span;
   });
   days.forEach(d => d.mins = Math.round(d.mins));
@@ -3979,6 +4134,12 @@ function viewMeals() {
 
       <!-- #1 Goal-synced Macros (Cal, Protein, Carbs, Fat, Fiber) -->
       <section class="card p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <span class="px-2.5 py-0.5 rounded-full font-semibold ${targets.auto ? 'bg-sage-500/15 text-sage-700 dark:text-emerald-300' : 'surface-muted text-muted'}">
+            ${targets.auto ? `Synced to Body Goal: ${escapeHtml(targets.goalLabel)}${targets.weightLb ? ` · ${targets.weightLb} lb` : ''}` : 'Custom manual targets'}
+          </span>
+          <button type="button" data-meals-sub="prefs" class="text-accent font-semibold hover:underline">Adjust goal →</button>
+        </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div><div class="flex justify-between text-xs font-semibold mb-1"><span class="text-muted">Energy</span><span>${totals.cal} / ${targets.cal} kcal</span></div><div class="progress-bar-track h-2.5"><div class="h-full bg-warm-500 rounded-full transition-all" style="width:${calPct}%"></div></div></div>
           <div><div class="flex justify-between text-xs font-semibold mb-1"><span class="text-muted">Protein</span><span>${totals.protein}g / ${targets.protein}g</span></div><div class="progress-bar-track h-2.5"><div class="h-full bg-sage-500 rounded-full transition-all" style="width:${Math.min(100, Math.round(totals.protein / targets.protein * 100))}%"></div></div></div>
@@ -4142,27 +4303,68 @@ function renderMealsGroceries() {
 
 function renderMealsPrefs() {
   const t = getMacroTargets();
+  const auto = state.nutritionAutoSync !== false;
+  const gKey = state.fitnessPrefs?.goalKey || 'gain_weight';
   return `<section class="card p-5 max-w-lg space-y-4">
     <h3 class="text-base font-bold">Nutrition Goals &amp; Flexibility</h3>
-    <div><label class="block text-xs font-semibold text-muted mb-1">Daily Calorie Target</label><input id="nut-cal" type="number" value="${state.calorieGoal}" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
-    <div><label class="block text-xs font-semibold text-muted mb-1">Daily Protein Target (g)</label><input id="nut-pro" type="number" value="${state.proteinGoal}" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
-    <div class="p-3 rounded-xl surface-muted text-xs text-muted">Auto-calculated companions: <strong class="text-slate-700 dark:text-slate-200">${t.carbs}g carbs</strong> · <strong class="text-slate-700 dark:text-slate-200">${t.fat}g fat</strong> · <strong class="text-slate-700 dark:text-slate-200">${t.fiber}g fiber</strong> (update weight &amp; goal in Workouts → Prefs to recalculate automatically).</div>
+    <label class="flex items-start gap-2.5 p-3 rounded-xl surface-muted cursor-pointer">
+      <input id="nut-auto-sync" type="checkbox" ${auto ? 'checked' : ''} class="mt-0.5 rounded" />
+      <span class="text-xs leading-snug">
+        <strong class="block">Auto-calculate from Body Goals</strong>
+        <span class="text-muted">Automatically updates calories, protein, carbs, fat &amp; fiber from your Body Goal, current weight${t.weightLb ? ` (${t.weightLb} lb)` : ''}, training days, age &amp; activity.</span>
+      </span>
+    </label>
+    <div>
+      <label class="block text-xs font-semibold text-muted mb-1">Body Goal</label>
+      <select id="nut-body-goal" class="w-full px-3 py-2 rounded-xl text-sm">
+        ${Object.entries(BODY_GOALS).map(([k, v]) => `<option value="${k}" ${gKey === k ? 'selected' : ''}>${escapeHtml(v.label)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="grid grid-cols-2 gap-3">
+      <div><label class="block text-xs font-semibold text-muted mb-1">Daily Calories${auto ? ' (auto)' : ''}</label><input id="nut-cal" type="number" value="${t.cal}" ${auto ? 'disabled' : ''} class="w-full px-3 py-2 rounded-xl text-sm ${auto ? 'opacity-70' : ''}" /></div>
+      <div><label class="block text-xs font-semibold text-muted mb-1">Daily Protein g${auto ? ' (auto)' : ''}</label><input id="nut-pro" type="number" value="${t.protein}" ${auto ? 'disabled' : ''} class="w-full px-3 py-2 rounded-xl text-sm ${auto ? 'opacity-70' : ''}" /></div>
+    </div>
+    <div class="p-3 rounded-xl surface-muted text-xs text-muted">Companion targets: <strong class="text-slate-700 dark:text-slate-200">${t.carbs}g carbs</strong> · <strong class="text-slate-700 dark:text-slate-200">${t.fat}g fat</strong> · <strong class="text-slate-700 dark:text-slate-200">${t.fiber}g fiber</strong>.</div>
     <div><label class="block text-xs font-semibold text-muted mb-1">Food Notes / Preferences</label><textarea id="nut-notes" rows="2" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.dietaryNotes)}</textarea></div>
     <p class="text-[11px] text-muted">Health note: Targets focus on energy, strength, and flexibility. Avoid setting calories below ~1,200–1,500 kcal/day without guidance from a clinician or registered dietitian.</p>
-    <button id="save-nut-prefs" class="px-5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Save Targets</button>
+    <button id="save-nut-prefs" class="px-5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Save Preferences</button>
   </section>`;
 }
 
 /* ---------------- ACCURATE BARCODE FOOD SCANNER (Open Food Facts) ---------------- */
 let scannerStream = null;
 let scannerTimer = null;
+let zxingReader = null;
 
 function stopFoodScannerCamera() {
   if (scannerTimer) { clearInterval(scannerTimer); scannerTimer = null; }
+  if (zxingReader) {
+    try { zxingReader.reset(); } catch (e) {}
+    zxingReader = null;
+  }
   if (scannerStream) {
     try { scannerStream.getTracks().forEach(t => t.stop()); } catch (e) {}
     scannerStream = null;
   }
+}
+
+function loadZxingFallback() {
+  if (window.ZXing?.BrowserMultiFormatReader) return Promise.resolve(window.ZXing);
+  return new Promise((resolve, reject) => {
+    const existing = document.getElementById('zxing-lib-script');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(window.ZXing));
+      existing.addEventListener('error', () => reject(new Error('Could not load scanner library')));
+      return;
+    }
+    const s = document.createElement('script');
+    s.id = 'zxing-lib-script';
+    s.src = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
+    s.async = true;
+    s.onload = () => window.ZXing?.BrowserMultiFormatReader ? resolve(window.ZXing) : reject(new Error('Scanner library unavailable'));
+    s.onerror = () => reject(new Error('Offline — type barcode digits or food name above'));
+    document.head.appendChild(s);
+  });
 }
 
 function normalizeOFFProduct(p) {
@@ -4259,7 +4461,7 @@ function openFoodScannerModal() {
   openDetailModal('Food Scanner (Verified Labels)', `
     <div class="space-y-3">
       <div class="flex gap-1.5">
-        <button type="button" id="fs-cam-toggle" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-accent text-white inline-flex items-center gap-1.5"><i data-lucide="camera" class="w-3.5 h-3.5"></i>${supportsDetector ? 'Start Camera Scan' : 'Camera (manual fallback)'}</button>
+        <button type="button" id="fs-cam-toggle" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-accent text-white inline-flex items-center gap-1.5"><i data-lucide="camera" class="w-3.5 h-3.5"></i>Start Camera Scan</button>
         <button type="button" id="fs-cam-stop" class="hidden px-3 py-1.5 rounded-xl text-xs font-semibold bg-terra-500/15 text-terra-600">Stop Camera</button>
       </div>
       <div id="fs-cam-wrap" class="hidden relative rounded-xl overflow-hidden bg-slate-900 aspect-video flex items-center justify-center">
@@ -4375,38 +4577,49 @@ function openFoodScannerModal() {
   });
 
   document.getElementById('fs-cam-toggle')?.addEventListener('click', async () => {
-    if (!supportsDetector) {
-      setStatus('Your browser doesn’t support live BarcodeDetector — type the barcode digits or food name above.', true);
-      return;
-    }
+    const vid = document.getElementById('fs-video');
+    const wrap = document.getElementById('fs-cam-wrap');
+    const stopBtn = document.getElementById('fs-cam-stop');
+    const onDetected = (code) => {
+      stopFoodScannerCamera();
+      wrap?.classList.add('hidden');
+      stopBtn?.classList.add('hidden');
+      const inp = document.getElementById('fs-query');
+      if (inp) inp.value = code;
+      runLookup(code);
+    };
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-      scannerStream = stream;
-      const vid = document.getElementById('fs-video');
-      const wrap = document.getElementById('fs-cam-wrap');
-      const stopBtn = document.getElementById('fs-cam-stop');
-      if (vid) vid.srcObject = stream;
-      wrap?.classList.remove('hidden');
-      stopBtn?.classList.remove('hidden');
-      setStatus('Point camera at any product barcode...');
-      const detector = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] });
-      scannerTimer = setInterval(async () => {
-        if (!vid || vid.readyState < 2) return;
-        try {
-          const codes = await detector.detect(vid);
-          if (codes && codes.length && codes[0].rawValue) {
-            const code = codes[0].rawValue;
-            stopFoodScannerCamera();
-            wrap?.classList.add('hidden');
-            stopBtn?.classList.add('hidden');
-            const inp = document.getElementById('fs-query');
-            if (inp) inp.value = code;
-            runLookup(code);
-          }
-        } catch (e) {}
-      }, 450);
+      if (supportsDetector) {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } } });
+        scannerStream = stream;
+        if (vid) { vid.srcObject = stream; vid.play?.().catch(() => {}); }
+        wrap?.classList.remove('hidden');
+        stopBtn?.classList.remove('hidden');
+        setStatus('Point camera at any product barcode...');
+        const detector = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] });
+        scannerTimer = setInterval(async () => {
+          if (!vid || vid.readyState < 2) return;
+          try {
+            const codes = await detector.detect(vid);
+            if (codes && codes.length && codes[0].rawValue) onDetected(codes[0].rawValue);
+          } catch (e) {}
+        }, 450);
+      } else {
+        setStatus('Loading iOS/Safari barcode scanner...');
+        const ZX = await loadZxingFallback();
+        wrap?.classList.remove('hidden');
+        stopBtn?.classList.remove('hidden');
+        setStatus('Point camera at any product barcode...');
+        zxingReader = new ZX.BrowserMultiFormatReader();
+        await zxingReader.decodeFromConstraints({ video: { facingMode: { ideal: 'environment' } } }, 'fs-video', (result) => {
+          if (result && result.getText) onDetected(result.getText());
+        });
+      }
     } catch (e) {
-      setStatus('Camera permission denied or unavailable — enter barcode or food name manually.', true);
+      stopFoodScannerCamera();
+      wrap?.classList.add('hidden');
+      stopBtn?.classList.add('hidden');
+      setStatus('Camera unavailable or offline — enter barcode or food name manually.', true);
     }
   });
 
@@ -4597,14 +4810,38 @@ function bindMeals() {
   });
   document.querySelectorAll('[data-tg]').forEach(cb => cb.addEventListener('change', () => { const g = state.groceries.find(x => x.id === cb.dataset.tg); if (g) { g.done = cb.checked; saveState(); render(); } }));
   document.querySelectorAll('[data-dg]').forEach(b => b.addEventListener('click', () => { state.groceries = state.groceries.filter(x => x.id !== b.dataset.dg); saveState(); render(); }));
+  document.getElementById('nut-auto-sync')?.addEventListener('change', e => {
+    state.nutritionAutoSync = !!e.target.checked;
+    if (state.nutritionAutoSync) syncNutritionFromBodyGoals();
+    saveState();
+    showToast(state.nutritionAutoSync ? 'Nutrition targets synced to Body Goals.' : 'Manual nutrition override enabled.');
+    render();
+  });
+  document.getElementById('nut-body-goal')?.addEventListener('change', e => {
+    const gk = e.target.value;
+    if (BODY_GOALS[gk]) {
+      state.fitnessPrefs.goalKey = gk;
+      state.fitnessPrefs.goal = BODY_GOALS[gk].label;
+      if (state.nutritionAutoSync !== false) syncNutritionFromBodyGoals();
+      saveState();
+      showToast(`Body goal updated to ${BODY_GOALS[gk].label} — nutrition recalculated!`);
+      render();
+    }
+  });
   document.getElementById('save-nut-prefs')?.addEventListener('click', () => {
-    const calInput = Number(document.getElementById('nut-cal').value) || 2000;
-    state.calorieGoal = calInput;
-    state.proteinGoal = Number(document.getElementById('nut-pro').value) || 120;
+    const auto = !!document.getElementById('nut-auto-sync')?.checked;
+    state.nutritionAutoSync = auto;
+    if (auto) {
+      syncNutritionFromBodyGoals();
+    } else {
+      const calInput = Number(document.getElementById('nut-cal')?.value) || 2000;
+      state.calorieGoal = calInput;
+      state.proteinGoal = Number(document.getElementById('nut-pro')?.value) || 120;
+      if (calInput < 1200) showToast('Saved — heads up: targets under ~1,200 kcal should be guided by a clinician.');
+    }
     state.dietaryNotes = document.getElementById('nut-notes').value.trim();
     saveState();
-    if (calInput < 1200) showToast('Saved — heads up: targets under ~1,200 kcal should be guided by a clinician.');
-    else showToast('Nutrition targets saved.');
+    showToast('Nutrition preferences saved.');
     render();
   });
 }
@@ -5655,7 +5892,7 @@ function bindWorkout() {
     const w = Number(document.getElementById('bp-weight').value);
     if (!Number.isFinite(w) || w <= 0) { showToast('Enter a valid weight.'); return; }
     state.bodyProgress.push({ date: document.getElementById('bp-date').value.trim() || new Date().toLocaleDateString(), weight: w, waist: Number(document.getElementById('bp-waist').value) || 0 });
-    if (w >= 60 && w <= 500) state.fitnessPrefs.currentWeightLb = w;
+    if (w >= 60 && w <= 500) { state.fitnessPrefs.currentWeightLb = w; syncNutritionFromBodyGoals(); }
     addXP(10, 'Body check-in logged'); render();
   });
 }
@@ -5687,47 +5924,83 @@ function autoBreakAssignment(a) {
   ];
 }
 
+const ASSIGN_TYPES = ['Assignment', 'Exam', 'Paper', 'Discussion', 'Lab', 'Project'];
+const ASSIGN_PRIORITIES = ['High', 'Normal', 'Low'];
+
 function viewSchool() {
   const filter = state.schoolFilter || 'all';
+  const statusView = state.schoolStatusView || 'active'; // 'active' | 'soon' | 'overdue' | 'submitted'
   const spread = computeStudySpread(filter);
   const all = Array.isArray(state.assignments) ? state.assignments : [];
   const scoped = filter === 'all' ? all : all.filter(a => a.courseId === filter);
-  const active = scoped.filter(a => a.status !== 'Submitted')
-    .slice().sort((a, b) => (Number(a.dueDays) || 0) - (Number(b.dueDays) || 0));
+
+  const activeAll = scoped.filter(a => a.status !== 'Submitted')
+    .slice().sort((a, b) => getAssignDueDays(a) - getAssignDueDays(b));
+  const overdueList = activeAll.filter(a => getAssignDueDays(a) < 0);
+  const dueSoonList = activeAll.filter(a => { const d = getAssignDueDays(a); return d >= 0 && d <= 3; });
   const submitted = scoped.filter(a => a.status === 'Submitted');
+
+  const shown = statusView === 'submitted' ? submitted
+    : statusView === 'overdue' ? overdueList
+    : statusView === 'soon' ? dueSoonList
+    : activeAll;
 
   const totalHrs = scoped.reduce((s, a) => s + (Number(a.estHours) || 0), 0);
   const doneHrs = scoped.reduce((s, a) => s + (Number(a.estHours) || 0) * ((a.status === 'Submitted' ? 100 : Number(a.progress) || 0) / 100), 0);
   const wkPct = totalHrs ? Math.min(100, Math.round((doneHrs / totalHrs) * 100)) : 0;
 
-  const urgencyBadge = (d, isExam) => {
-    const n = Number(d);
-    if (n < 0) return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-terra-500/15 text-terra-600">Overdue</span>`;
-    if (n === 0) return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-warm-500/15 text-warm-600 dark:text-amber-300">${isExam ? 'Exam Today' : 'Due Today'}</span>`;
-    if (n <= 2) return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-warm-500/15 text-warm-600 dark:text-amber-300">${isExam ? `Exam · ${n}d` : `${n}d left`}</span>`;
-    return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full surface-muted text-muted">${isExam ? `Exam · ${n}d` : `${n}d left`}</span>`;
+  const urgencyBadge = (a) => {
+    const n = getAssignDueDays(a);
+    const isExam = !!a.isExam || a.type === 'Exam';
+    const dt = formatDueDateShort(a);
+    const dtSuffix = dt ? ` · ${dt}` : '';
+    if (a.status === 'Submitted') return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sage-500/15 text-sage-700 dark:text-emerald-300">Submitted${dtSuffix}</span>`;
+    if (n < 0) return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-terra-500/15 text-terra-600">Overdue ${Math.abs(n)}d${dtSuffix}</span>`;
+    if (n === 0) return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-warm-500/15 text-warm-600 dark:text-amber-300">${isExam ? 'Exam Today' : 'Due Today'}${dtSuffix}</span>`;
+    if (n === 1) return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-warm-500/15 text-warm-600 dark:text-amber-300">${isExam ? 'Exam Tmrw' : 'Tomorrow'}${dtSuffix}</span>`;
+    if (n <= 3) return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-warm-500/15 text-warm-600 dark:text-amber-300">${isExam ? `Exam · ${n}d` : `${n}d left`}${dtSuffix}</span>`;
+    return `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full surface-muted text-muted">${isExam ? `Exam · ${n}d` : `${n}d left`}${dtSuffix}</span>`;
   };
 
   const renderCard = (a) => {
     const c = state.courses.find(x => x.id === a.courseId) || { code: 'GEN', color: '#3b6e8c' };
     const prog = a.status === 'Submitted' ? 100 : (Number(a.progress) || 0);
-    const perDay = Math.round(Math.max(0, (Number(a.estHours) || 1) * 60 * (1 - prog / 100)) / Math.max(1, Number(a.dueDays) || 1));
+    const dueDays = getAssignDueDays(a);
+    const perDay = Math.round(Math.max(0, (Number(a.estHours) || 1) * 60 * (1 - prog / 100)) / Math.max(1, dueDays || 1));
     const isOpen = !!(state.scOpenAssign && state.scOpenAssign[a.id]);
     const steps = Array.isArray(a.steps) ? a.steps : [];
+    const nextStepIdx = steps.findIndex(s => !s.done);
+    const nextStep = nextStepIdx >= 0 ? steps[nextStepIdx] : null;
     const status = a.status || (prog > 0 ? 'In Progress' : 'Not Started');
+    const typeLbl = a.type || (a.isExam ? 'Exam' : 'Assignment');
+    const prio = a.priority || 'Normal';
+    const dueIso = a.dueDate || defaultDueDateIso(a.dueDays || 0);
 
-    return `<div class="card p-3.5 sm:p-4 space-y-2.5">
+    return `<div class="card p-3.5 sm:p-4 space-y-2.5 ${dueDays < 0 && a.status !== 'Submitted' ? 'border-l-4 border-l-terra-500' : ''}">
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-1.5 mb-1">
             <span class="text-[10px] font-bold px-2 py-0.5 rounded-full text-white" style="background:${c.color}">${escapeHtml(c.code)}</span>
-            ${urgencyBadge(a.dueDays, !!a.isExam)}
-            <span class="text-[11px] text-muted">${a.status === 'Submitted' ? 'Done' : `${perDay}m/day`}</span>
+            <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full surface-muted text-muted">${escapeHtml(typeLbl)}</span>
+            ${prio === 'High' ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-terra-500/15 text-terra-600">High</span>` : ''}
+            ${urgencyBadge(a)}
+            ${a.grade ? `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sage-500/15 text-sage-700 dark:text-emerald-300">Grade: ${escapeHtml(a.grade)}</span>` : ''}
+            <span class="text-[11px] text-muted">${a.status === 'Submitted' ? (a.weight ? `${escapeHtml(a.weight)}% wt` : 'Done') : `${perDay}m/day`}</span>
           </div>
           <h4 class="text-sm font-bold truncate ${a.status === 'Submitted' ? 'line-through text-muted' : ''}">${escapeHtml(a.title)}</h4>
         </div>
-        <button data-sc-focus="${a.id}" title="Start Focus Sprint" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent shrink-0 flex items-center gap-1"><i data-lucide="play" class="w-3 h-3"></i>Focus</button>
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" data-sc-quick-sub="${a.id}" title="${a.status === 'Submitted' ? 'Reopen assignment' : 'Mark Submitted'}" class="px-2 py-1.5 rounded-lg text-[11px] font-semibold border ${a.status === 'Submitted' ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted text-muted hover:text-sage-600'}">✓</button>
+          <button type="button" data-sc-focus="${a.id}" title="Start Focus Sprint" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent flex items-center gap-1"><i data-lucide="play" class="w-3 h-3"></i>Focus</button>
+        </div>
       </div>
+
+      ${!isOpen && nextStep && a.status !== 'Submitted' ? `
+        <label class="flex items-center gap-2 text-xs px-2.5 py-1.5 rounded-lg surface-muted cursor-pointer">
+          <input type="checkbox" data-sc-step="${a.id}" data-sc-si="${nextStepIdx}" class="rounded shrink-0" />
+          <span class="truncate"><strong class="text-[10px] uppercase text-accent mr-1">Next:</strong>${escapeHtml(nextStep.text)}</span>
+        </label>
+      ` : ''}
 
       <div class="flex items-center gap-3">
         <input type="range" min="0" max="100" step="5" value="${prog}" data-prog-assign="${a.id}" class="flex-1" />
@@ -5741,27 +6014,48 @@ function viewSchool() {
 
       ${isOpen ? `
         <div class="pt-2.5 border-t border-theme space-y-3">
-          <div class="grid grid-cols-1 sm:grid-cols-[1fr_130px] gap-2">
+          <div class="grid grid-cols-1 sm:grid-cols-[1fr_120px] gap-2">
             <input type="text" data-sc-title="${a.id}" value="${escapeHtml(a.title)}" placeholder="Assignment title..." class="px-2.5 py-1.5 rounded-lg text-xs font-medium" />
             <select data-sc-course-edit="${a.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold">
               ${state.courses.map(crs => `<option value="${crs.id}" ${a.courseId === crs.id ? 'selected' : ''}>${escapeHtml(crs.code)}</option>`).join('')}
             </select>
           </div>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <select data-sc-status="${a.id}" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div>
+              <label class="block text-[10px] text-muted mb-0.5">Due Date</label>
+              <input type="date" value="${escapeHtml(dueIso)}" data-sc-duedate="${a.id}" class="w-full px-2 py-1 rounded-lg text-xs" />
+            </div>
+            <div>
+              <label class="block text-[10px] text-muted mb-0.5">Type</label>
+              <select data-sc-type="${a.id}" class="w-full px-2 py-1 rounded-lg text-xs">
+                ${ASSIGN_TYPES.map(tp => `<option value="${tp}" ${typeLbl === tp ? 'selected' : ''}>${tp}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-[10px] text-muted mb-0.5">Priority</label>
+              <select data-sc-prio="${a.id}" class="w-full px-2 py-1 rounded-lg text-xs">
+                ${ASSIGN_PRIORITIES.map(pr => `<option value="${pr}" ${prio === pr ? 'selected' : ''}>${pr}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-[10px] text-muted mb-0.5">Est. Hours</label>
+              <input type="number" min="0.5" max="60" step="0.5" value="${a.estHours}" data-sc-hrs="${a.id}" class="w-full px-2 py-1 rounded-lg text-xs tabular-nums" />
+            </div>
+          </div>
+          <div class="grid grid-cols-3 gap-2 text-xs">
+            <div>
+              <label class="block text-[10px] text-muted mb-0.5">Status</label>
+              <select data-sc-status="${a.id}" class="w-full px-2 py-1 rounded-lg text-xs font-semibold">
                 ${['Not Started', 'In Progress', 'Submitted'].map(st => `<option value="${st}" ${status === st ? 'selected' : ''}>${st}</option>`).join('')}
               </select>
-              <label class="inline-flex items-center gap-1 text-[11px] text-muted cursor-pointer">
-                <input type="checkbox" data-sc-exam="${a.id}" ${a.isExam ? 'checked' : ''} class="rounded" />
-                <span>Exam</span>
-              </label>
             </div>
-            <div class="flex items-center gap-2 text-xs">
-              <label class="text-muted">Days:</label>
-              <input type="number" min="-14" max="60" value="${a.dueDays}" data-sc-due="${a.id}" class="w-16 px-2 py-1 rounded-lg text-xs tabular-nums" />
-              <label class="text-muted">Hrs:</label>
-              <input type="number" min="0.5" max="40" step="0.5" value="${a.estHours}" data-sc-hrs="${a.id}" class="w-16 px-2 py-1 rounded-lg text-xs tabular-nums" />
+            <div>
+              <label class="block text-[10px] text-muted mb-0.5">Weight %</label>
+              <input type="text" value="${escapeHtml(a.weight || '')}" data-sc-weight="${a.id}" placeholder="e.g. 15" class="w-full px-2 py-1 rounded-lg text-xs tabular-nums" />
+            </div>
+            <div>
+              <label class="block text-[10px] text-muted mb-0.5">Grade</label>
+              <input type="text" value="${escapeHtml(a.grade || '')}" data-sc-grade="${a.id}" placeholder="e.g. 95% / A" class="w-full px-2 py-1 rounded-lg text-xs" />
             </div>
           </div>
 
@@ -5785,7 +6079,7 @@ function viewSchool() {
             </div>
           </div>
 
-          <textarea data-sc-note="${a.id}" rows="2" placeholder="Rubric, link, or professor notes..." class="w-full px-3 py-1.5 rounded-lg text-xs">${escapeHtml(a.notes || '')}</textarea>
+          <textarea data-sc-note="${a.id}" rows="2" placeholder="Rubric, submission link, or professor notes..." class="w-full px-3 py-1.5 rounded-lg text-xs">${escapeHtml(a.notes || '')}</textarea>
         </div>
       ` : ''}
     </div>`;
@@ -5796,9 +6090,8 @@ function viewSchool() {
       <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div>
           <h2 class="text-2xl font-bold tracking-tight">School</h2>
-          <p class="text-xs text-muted">Calm deadline tracking, micro-steps &amp; one-tap Focus Sprints.</p>
+          <p class="text-xs text-muted">Real due dates, micro-steps, grades &amp; one-tap Focus Sprints.</p>
         </div>
-        <!-- #1 Course Filter Pills + Edit Courses -->
         <div class="flex flex-wrap items-center gap-1.5">
           <button data-sc-course="all" class="px-3 py-1 rounded-full text-[11px] font-semibold ${filter === 'all' ? 'bg-accent text-white' : 'surface-muted text-muted'}">All</button>
           ${state.courses.map(c => `<button data-sc-course="${c.id}" class="px-3 py-1 rounded-full text-[11px] font-semibold ${filter === c.id ? 'bg-accent text-white' : 'surface-muted text-muted'}">${escapeHtml(c.code)}</button>`).join('')}
@@ -5806,39 +6099,75 @@ function viewSchool() {
         </div>
       </div>
 
-      <!-- #6 Compact Weekly Study Target Bar -->
-      <section class="card p-4 space-y-2">
-        <div class="flex items-center justify-between text-xs">
-          <span class="font-semibold">Weekly Study Progress</span>
-          <span class="text-muted tabular-nums">${doneHrs.toFixed(1)} / ${totalHrs.toFixed(1)} hrs (${wkPct}%) · Today: ${spread[0].mins} min</span>
+      <!-- Compact Summary & Weekly Study Progress -->
+      <section class="card p-4 space-y-3">
+        <div class="grid grid-cols-3 gap-2 text-center">
+          <div class="p-2 rounded-xl surface-muted">
+            <div class="text-base font-bold tabular-nums">${activeAll.length}</div>
+            <div class="text-[10px] text-muted">Active</div>
+          </div>
+          <div class="p-2 rounded-xl surface-muted">
+            <div class="text-base font-bold tabular-nums ${overdueList.length ? 'text-terra-600' : 'text-warm-600 dark:text-amber-300'}">${overdueList.length ? `${overdueList.length} late` : dueSoonList.length}</div>
+            <div class="text-[10px] text-muted">${overdueList.length ? 'Overdue' : 'Due ≤ 3d'}</div>
+          </div>
+          <div class="p-2 rounded-xl surface-muted">
+            <div class="text-base font-bold tabular-nums text-accent">${spread[0].mins}m</div>
+            <div class="text-[10px] text-muted">Today's Pace</div>
+          </div>
         </div>
-        <div class="progress-bar-track h-1.5"><div class="h-full bg-sage-500 rounded-full transition-all" style="width:${wkPct}%"></div></div>
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold">Study Progress</span>
+            <span class="text-muted tabular-nums">${doneHrs.toFixed(1)} / ${totalHrs.toFixed(1)} hrs (${wkPct}%)</span>
+          </div>
+          <div class="progress-bar-track h-1.5"><div class="h-full bg-sage-500 rounded-full transition-all" style="width:${wkPct}%"></div></div>
+        </div>
       </section>
 
-      <!-- #2 Sorted Active Assignments -->
-      <div class="space-y-2.5">
-        ${active.length ? active.map(renderCard).join('') : `<div class="card p-5 text-center text-sm text-muted">No active assignments${filter !== 'all' ? ' for this course' : ''}. Add one below!</div>`}
+      <!-- Status View Tabs -->
+      <div class="flex flex-wrap items-center gap-1.5">
+        ${[
+          ['active', `Active (${activeAll.length})`],
+          ['soon', `Due Soon (${dueSoonList.length})`],
+          ['overdue', `Overdue (${overdueList.length})`],
+          ['submitted', `Submitted (${submitted.length})`]
+        ].map(([k, lbl]) => `<button type="button" data-sc-view="${k}" class="px-3 py-1 rounded-full text-[11px] font-semibold ${statusView === k ? 'bg-accent text-white' : 'surface-muted text-muted'}">${lbl}</button>`).join('')}
       </div>
 
-      <!-- Add Assignment (collapsible keeps mobile clean) -->
+      <!-- Assignment Cards -->
+      <div class="space-y-2.5">
+        ${shown.length ? shown.map(renderCard).join('') : `<div class="card p-5 text-center text-sm text-muted">No assignments in this view${filter !== 'all' ? ' for this course' : ''}.</div>`}
+      </div>
+
+      <!-- Add Assignment / Exam -->
       <details class="card">
         <summary class="px-4 py-3 flex items-center justify-between cursor-pointer list-none select-none text-xs font-bold">
           <span class="flex items-center gap-1.5"><i data-lucide="plus" class="w-3.5 h-3.5 text-accent"></i>Add Assignment / Exam</span>
         </summary>
         <form id="add-assign-form" class="px-4 pb-4 grid grid-cols-2 sm:grid-cols-6 gap-2">
-          <input id="assign-title" type="text" placeholder="Title..." class="col-span-2 px-3 py-2 rounded-xl text-sm" required />
+          <input id="assign-title" type="text" placeholder="Title (e.g. Case Study Paper)..." class="col-span-2 sm:col-span-3 px-3 py-2 rounded-xl text-sm" required />
           <select id="assign-course" class="px-3 py-2 rounded-xl text-sm">${state.courses.map(c => `<option value="${c.id}">${escapeHtml(c.code)}</option>`).join('')}</select>
-          <input id="assign-days" type="number" min="0" max="60" value="3" class="px-3 py-2 rounded-xl text-sm" title="Days left" placeholder="Days" />
-          <input id="assign-hours" type="number" min="0.5" max="40" step="0.5" value="2" class="px-3 py-2 rounded-xl text-sm" title="Est hrs" placeholder="Hrs" />
-          <button type="submit" class="px-3.5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Add</button>
-          <label class="col-span-2 sm:col-span-6 inline-flex items-center gap-2 text-xs text-muted pt-1 cursor-pointer">
-            <input id="assign-is-exam" type="checkbox" class="rounded" />
-            <span>Mark as Exam (adds countdown badge)</span>
-          </label>
+          <select id="assign-type" class="px-3 py-2 rounded-xl text-sm">${ASSIGN_TYPES.map(tp => `<option value="${tp}">${tp}</option>`).join('')}</select>
+          <select id="assign-prio" class="px-3 py-2 rounded-xl text-sm">${ASSIGN_PRIORITIES.map(pr => `<option value="${pr}" ${pr === 'Normal' ? 'selected' : ''}>${pr} priority</option>`).join('')}</select>
+          <div class="col-span-2 sm:col-span-2">
+            <label class="block text-[10px] text-muted mb-0.5">Due Date</label>
+            <input id="assign-duedate" type="date" value="${defaultDueDateIso(3)}" class="w-full px-3 py-2 rounded-xl text-sm" required />
+          </div>
+          <div>
+            <label class="block text-[10px] text-muted mb-0.5">Est. Hrs</label>
+            <input id="assign-hours" type="number" min="0.5" max="60" step="0.5" value="2" class="w-full px-3 py-2 rounded-xl text-sm" />
+          </div>
+          <div>
+            <label class="block text-[10px] text-muted mb-0.5">Weight %</label>
+            <input id="assign-weight" type="text" placeholder="opt." class="w-full px-3 py-2 rounded-xl text-sm" />
+          </div>
+          <div class="col-span-2 flex items-end">
+            <button type="submit" class="w-full px-3.5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Add Assignment</button>
+          </div>
         </form>
       </details>
 
-      <!-- #7 Collapsible 7-Day Workload Chart -->
+      <!-- Collapsible 7-Day Workload Chart -->
       <details class="card" id="school-chart-details">
         <summary class="px-4 py-3 flex items-center justify-between cursor-pointer list-none select-none text-xs font-semibold text-muted">
           <span>7-Day Workload Spreader</span>
@@ -5848,16 +6177,6 @@ function viewSchool() {
           <div class="relative h-48 w-full"><canvas id="study-spread-chart"></canvas></div>
         </div>
       </details>
-
-      <!-- #8 Submitted Archive -->
-      ${submitted.length ? `
-        <details class="card">
-          <summary class="px-4 py-3 flex items-center justify-between cursor-pointer list-none select-none text-xs font-semibold text-muted">
-            <span>Submitted (${submitted.length})</span>
-          </summary>
-          <div class="px-4 pb-4 space-y-2.5">${submitted.map(renderCard).join('')}</div>
-        </details>
-      ` : ''}
     </div>`;
 }
 
@@ -5928,6 +6247,23 @@ function bindSchool() {
   document.querySelectorAll('[data-sc-course]').forEach(b => b.addEventListener('click', () => {
     state.schoolFilter = b.dataset.scCourse; saveState(); render();
   }));
+  document.querySelectorAll('[data-sc-view]').forEach(b => b.addEventListener('click', () => {
+    state.schoolStatusView = b.dataset.scView; saveState(); render();
+  }));
+  document.querySelectorAll('[data-sc-quick-sub]').forEach(b => b.addEventListener('click', () => {
+    const a = state.assignments.find(x => x.id === b.dataset.scQuickSub);
+    if (!a) return;
+    if (a.status === 'Submitted') {
+      a.status = 'In Progress';
+      if (a.progress === 100) a.progress = 80;
+      saveState(); showToast(`Reopened "${a.title}".`);
+    } else {
+      a.status = 'Submitted';
+      a.progress = 100;
+      addXP(20, `Submitted "${a.title}"!`);
+    }
+    render();
+  }));
   document.querySelectorAll('[data-sc-title]').forEach(inp => inp.addEventListener('change', () => {
     const a = state.assignments.find(x => x.id === inp.dataset.scTitle);
     if (a && inp.value.trim()) { a.title = inp.value.trim(); saveState(); showToast('Title updated.'); render(); }
@@ -5936,9 +6272,25 @@ function bindSchool() {
     const a = state.assignments.find(x => x.id === sel.dataset.scCourseEdit);
     if (a) { a.courseId = sel.value; saveState(); render(); }
   }));
-  document.querySelectorAll('[data-sc-exam]').forEach(cb => cb.addEventListener('change', () => {
-    const a = state.assignments.find(x => x.id === cb.dataset.scExam);
-    if (a) { a.isExam = cb.checked; saveState(); render(); }
+  document.querySelectorAll('[data-sc-duedate]').forEach(inp => inp.addEventListener('change', () => {
+    const a = state.assignments.find(x => x.id === inp.dataset.scDuedate);
+    if (a && inp.value) { a.dueDate = inp.value; a.dueDays = getAssignDueDays(a); saveState(); render(); }
+  }));
+  document.querySelectorAll('[data-sc-type]').forEach(sel => sel.addEventListener('change', () => {
+    const a = state.assignments.find(x => x.id === sel.dataset.scType);
+    if (a) { a.type = sel.value; a.isExam = sel.value === 'Exam'; saveState(); render(); }
+  }));
+  document.querySelectorAll('[data-sc-prio]').forEach(sel => sel.addEventListener('change', () => {
+    const a = state.assignments.find(x => x.id === sel.dataset.scPrio);
+    if (a) { a.priority = sel.value; saveState(); render(); }
+  }));
+  document.querySelectorAll('[data-sc-weight]').forEach(inp => inp.addEventListener('change', () => {
+    const a = state.assignments.find(x => x.id === inp.dataset.scWeight);
+    if (a) { a.weight = inp.value.trim(); saveState(); render(); }
+  }));
+  document.querySelectorAll('[data-sc-grade]').forEach(inp => inp.addEventListener('change', () => {
+    const a = state.assignments.find(x => x.id === inp.dataset.scGrade);
+    if (a) { a.grade = inp.value.trim(); saveState(); render(); }
   }));
   const syncAssignFromSteps = (a) => {
     if (!a || !Array.isArray(a.steps) || !a.steps.length) return;
@@ -5998,18 +6350,28 @@ function bindSchool() {
     e.preventDefault();
     const title = document.getElementById('assign-title')?.value.trim();
     if (!title) { showToast('Enter an assignment title.'); return; }
-    state.assignments.unshift({
+    const type = document.getElementById('assign-type')?.value || 'Assignment';
+    const dueDate = document.getElementById('assign-duedate')?.value || defaultDueDateIso(3);
+    const newA = {
       id: 'a-' + Date.now(),
       courseId: document.getElementById('assign-course')?.value || (state.courses[0]?.id || ''),
       title,
-      dueDays: Number(document.getElementById('assign-days')?.value) || 0,
+      type,
+      priority: document.getElementById('assign-prio')?.value || 'Normal',
+      dueDate,
+      dueDays: 0,
       estHours: Number(document.getElementById('assign-hours')?.value) || 1,
+      weight: (document.getElementById('assign-weight')?.value || '').trim(),
+      grade: '',
       progress: 0,
       status: 'Not Started',
-      isExam: !!document.getElementById('assign-is-exam')?.checked,
+      isExam: type === 'Exam',
       steps: [],
       notes: ''
-    });
+    };
+    newA.dueDays = getAssignDueDays(newA);
+    state.assignments.unshift(newA);
+    state.schoolStatusView = 'active';
     addXP(5, 'Assignment added'); render();
   });
   document.querySelectorAll('[data-prog-assign]').forEach(r => r.addEventListener('input', () => {
@@ -6035,10 +6397,6 @@ function bindSchool() {
     if (a.status === 'Submitted') { a.progress = 100; addXP(20, `Submitted "${a.title}"!`); }
     else saveState();
     render();
-  }));
-  document.querySelectorAll('[data-sc-due]').forEach(inp => inp.addEventListener('change', () => {
-    const a = state.assignments.find(x => x.id === inp.dataset.scDue);
-    if (a) { a.dueDays = Number(inp.value) || 0; saveState(); render(); }
   }));
   document.querySelectorAll('[data-sc-hrs]').forEach(inp => inp.addEventListener('change', () => {
     const a = state.assignments.find(x => x.id === inp.dataset.scHrs);
@@ -6071,7 +6429,6 @@ function bindSchool() {
     render();
   }));
 
-  // Build Chart.js workload spreader when the collapsible opens (or is visible)
   const drawSchoolChart = () => {
     const sc = document.getElementById('study-spread-chart');
     if (!sc || !window.Chart) return;
@@ -7299,7 +7656,7 @@ function bindYou() {
   document.getElementById('reset-json')?.addEventListener('click', () => showConfirm('Reset all Aviva data?', 'This clears local changes back to starter defaults.', () => {
     pauseTimer(); stopNoise(); stopBreathing(); stopRestTimer(); stopStretchTimer(); stopExTimer();
     if (typeof stopFoodScannerCamera === 'function') stopFoodScannerCamera();
-    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+    try { localStorage.removeItem(STORAGE_KEY); LEGACY_STORAGE_KEYS.forEach(k => localStorage.removeItem(k)); AvivaDB.clear(); } catch (e) {}
     state = structuredClone(DEFAULT_STATE);
     state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset, { shuffle: true });
     saveState(); applyThemeAndMotion(); render(); showToast('All data reset to starter defaults.');
@@ -7369,8 +7726,21 @@ document.getElementById('btn-theme-mobile')?.addEventListener('click', toggleDar
 if (!state.currentWorkout || !state.currentWorkout.length) {
   state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
 }
+syncNutritionFromBodyGoals();
 checkAppleHealthUrlHash();
 render();
-if (!state.onboarded) {
-  setTimeout(() => openOnboardingWizard(1), 220);
+
+// Flush latest state on iOS PWA backgrounding / tab close
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => { if (loadedFromLocalStorage || state.onboarded) saveState(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && (loadedFromLocalStorage || state.onboarded)) saveState();
+  });
 }
+
+// Recover from durable IndexedDB before deciding whether to show Onboarding
+hydrateFromDurableStore().then(() => {
+  if (!state.onboarded) {
+    setTimeout(() => openOnboardingWizard(1), 120);
+  }
+});
