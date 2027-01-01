@@ -256,8 +256,8 @@ const DEFAULT_STATE = {
   ],
   sensoryChecks: { noise: false, light: false, temp: false, hunger: false, move: false },
   mood: 'calm', // 'calm' | 'scattered' | 'wired' | 'overloaded' | 'flat'
-  hardStop: { title: 'Next commitment', time: '16:00' },
-  anchorHabit: { text: 'Eat a quick bite before caffeine', done: false },
+  hardStop: { title: 'Next commitment', time: '16:00', bufferMins: 15, note: '' },
+  anchorHabit: { text: 'Eat a quick bite before caffeine', done: false, doneDate: '' },
   homeCustomizeOpen: false,
   homeCards: {
     timeAnchor: true,
@@ -543,10 +543,10 @@ function normalizeAndMergeState(rawInput, baseState, opts = {}) {
     if (Array.isArray(p[k])) base[k] = p[k];
     else if (!Array.isArray(base[k])) base[k] = def[k];
   });
-  if (Array.isArray(p.dayBlocks) && p.dayBlocks.length) base.dayBlocks = p.dayBlocks;
+  if (Array.isArray(p.dayBlocks)) base.dayBlocks = p.dayBlocks;
   if (p.cycleProfile && typeof p.cycleProfile === 'object') base.cycleProfile = { ...(def.cycleProfile || {}), ...(base.cycleProfile || {}), ...p.cycleProfile, periodStarts: Array.isArray(p.cycleProfile.periodStarts) ? p.cycleProfile.periodStarts : (base.cycleProfile?.periodStarts || []), todaySymptoms: Array.isArray(p.cycleProfile.todaySymptoms) ? p.cycleProfile.todaySymptoms : [] };
   else if (!base.cycleProfile) base.cycleProfile = structuredClone(def.cycleProfile);
-  else if (!Array.isArray(base.dayBlocks) || !base.dayBlocks.length) base.dayBlocks = def.dayBlocks;
+  else if (!Array.isArray(base.dayBlocks)) base.dayBlocks = def.dayBlocks;
 
   if (Array.isArray(p.ndProfiles) && p.ndProfiles.length) base.ndProfiles = p.ndProfiles;
   else if (!Array.isArray(base.ndProfiles) || !base.ndProfiles.length) base.ndProfiles = def.ndProfiles;
@@ -1862,28 +1862,40 @@ function formatTime(sec) {
   const s = Math.max(0, Math.floor(sec));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
+let timerEndAt = 0;
+let timerMidpointNotified = false;
 function startTimerTick() {
-  if (timerInterval) clearInterval(timerInterval);
-  state.timer.running = true; updateGlobalCounters();
+  if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+  const modeTotal = Math.max(60, (state.timer.mode === 'work' ? (Number(state.timer.workMins) || 15) : (Number(state.timer.breakMins) || 3)) * 60);
+  if (!Number.isFinite(Number(state.timer.secondsLeft)) || Number(state.timer.secondsLeft) <= 0) {
+    state.timer.secondsLeft = modeTotal;
+  }
+  state.timer.running = true;
+  timerEndAt = Date.now() + state.timer.secondsLeft * 1000;
+  timerMidpointNotified = false;
+  updateGlobalCounters();
   timerInterval = setInterval(() => {
     if (!state.timer.running) return;
-    if (state.timer.secondsLeft > 0) {
-      state.timer.secondsLeft--;
+    const rem = Math.max(0, Math.ceil((timerEndAt - Date.now()) / 1000));
+    if (rem > 0) {
+      state.timer.secondsLeft = rem;
       const el = document.getElementById('timer-display');
       const mini = document.getElementById('home-mini-timer');
       if (mini) mini.textContent = formatTime(state.timer.secondsLeft);
       const ring = document.getElementById('timer-progress-ring');
       if (el) el.textContent = formatTime(state.timer.secondsLeft);
       if (ring) {
-        const total = (state.timer.mode === 'work' ? state.timer.workMins : state.timer.breakMins) * 60;
+        const total = Math.max(1, (state.timer.mode === 'work' ? state.timer.workMins : state.timer.breakMins) * 60);
         const circ = 2 * Math.PI * 88;
-        ring.style.strokeDashoffset = circ * (1 - (total > 0 ? state.timer.secondsLeft / total : 0));
+        ring.style.strokeDashoffset = circ * (1 - (state.timer.secondsLeft / total));
       }
       const totalSec = (state.timer.mode === 'work' ? state.timer.workMins : state.timer.breakMins) * 60;
-      if (state.timer.mode === 'work' && totalSec >= 600 && state.timer.secondsLeft === Math.floor(totalSec / 2)) {
+      if (!timerMidpointNotified && state.timer.mode === 'work' && totalSec >= 600 && state.timer.secondsLeft <= Math.floor(totalSec / 2)) {
+        timerMidpointNotified = true;
         showToast('Midpoint check-in: relax your shoulders & sip water!');
       }
     } else {
+      state.timer.secondsLeft = 0;
       clearInterval(timerInterval); timerInterval = null; state.timer.running = false; playChime();
       if (state.timer.mode === 'work') {
         const boundId = state.timer.boundTaskId;
@@ -1919,6 +1931,7 @@ function startTimerTick() {
 }
 function pauseTimer() {
   state.timer.running = false;
+  timerEndAt = 0;
   if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
   updateGlobalCounters();
   if (state.activeTab === 'focus' && state.focusSub === 'focus') render();
@@ -3403,14 +3416,32 @@ function viewHome() {
             </div>
           ` : ''}
           ${hc.hardStop ? `
-            <div class="card px-4 py-3.5 flex items-center justify-between gap-2">
-              <div class="min-w-0 flex-1">
-                <div class="text-[10px] font-bold uppercase tracking-wider text-muted mb-0.5">Next Hard Stop</div>
-                <input id="hs-title" type="text" value="${escapeHtml(state.hardStop.title)}" class="w-full text-sm font-semibold bg-transparent border-0 p-0 focus:ring-0 focus:shadow-none" aria-label="Next hard stop title" />
+            <div class="card px-4 py-3.5 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0 flex-1">
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-muted mb-0.5">Next Hard Stop</div>
+                  <input id="hs-title" type="text" value="${escapeHtml(state.hardStop.title)}" placeholder="e.g. Leave for class / shift / appointment" class="w-full text-sm font-semibold bg-transparent border-0 p-0 focus:ring-0 focus:shadow-none" aria-label="Next hard stop title" />
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <input id="hs-time" type="time" value="${escapeHtml(state.hardStop.time)}" class="px-2 py-1 rounded-lg text-xs font-semibold" aria-label="Next hard stop time" />
+                  <span id="hs-cd" class="text-[11px] font-bold px-2 py-1 rounded-full bg-warm-500/15 text-warm-600 dark:text-amber-300 whitespace-nowrap">${getHardStopCountdown()}</span>
+                </div>
               </div>
-              <div class="flex items-center gap-2 shrink-0">
-                <input id="hs-time" type="time" value="${escapeHtml(state.hardStop.time)}" class="px-2 py-1 rounded-lg text-xs font-semibold" aria-label="Next hard stop time" />
-                <span id="hs-cd" class="text-[11px] font-bold px-2 py-1 rounded-full bg-warm-500/15 text-warm-600 dark:text-amber-300 whitespace-nowrap">${getHardStopCountdown()}</span>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-theme text-[11px] text-muted">
+                <input id="hs-note" type="text" value="${escapeHtml(state.hardStop.note || '')}" placeholder="Location, prep note, or what to bring..." class="flex-1 min-w-[140px] text-[11px] bg-transparent border-0 p-0 focus:ring-0 focus:shadow-none" aria-label="Next hard stop note" />
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <span>Wrap-up buffer:</span>
+                  <select id="hs-buffer" class="px-1.5 py-0.5 rounded-md text-[11px] font-semibold">
+                    ${[5, 10, 15, 20, 30].map(m => `<option value="${m}" ${(Number(state.hardStop.bufferMins) || 15) === m ? 'selected' : ''}>${m}m</option>`).join('')}
+                  </select>
+                  <span id="hs-wrap-time" class="font-semibold text-accent">${(() => {
+                    const [hh, mm] = (state.hardStop.time || '16:00').split(':').map(Number);
+                    const buf = Number(state.hardStop.bufferMins) || 15;
+                    const tot = ((hh || 0) * 60 + (mm || 0) - buf + 1440) % 1440;
+                    const wh = Math.floor(tot / 60), wm = tot % 60;
+                    return `Wrap by ${fmt12h(String(wh).padStart(2,'0') + ':' + String(wm).padStart(2,'0'))}`;
+                  })()}</span>
+                </div>
               </div>
             </div>
           ` : ''}
@@ -3441,7 +3472,7 @@ function viewHome() {
             ${state.anchorHabit.done ? '<i data-lucide="check" class="w-3.5 h-3.5"></i>' : ''}
           </button>
           <div class="flex-1 min-w-0">
-            <div class="text-[10px] font-bold uppercase tracking-wider text-muted">Daily Anchor Habit</div>
+            <div class="text-[10px] font-bold uppercase tracking-wider text-muted">Daily Anchor Habit <span class="font-normal normal-case">(pinned daily · tap text to edit)</span></div>
             <input id="anchor-text" type="text" value="${escapeHtml(state.anchorHabit.text)}" class="w-full text-sm font-medium bg-transparent border-0 p-0 focus:ring-0 focus:shadow-none ${state.anchorHabit.done ? 'line-through text-muted' : ''}" aria-label="Anchor habit text" />
           </div>
         </section>
@@ -3603,7 +3634,16 @@ function bindHome() {
   document.getElementById('hs-time')?.addEventListener('input', e => {
     state.hardStop.time = e.target.value || '16:00'; saveState();
     const cd = document.getElementById('hs-cd'); if (cd) cd.textContent = getHardStopCountdown();
+    const wt = document.getElementById('hs-wrap-time');
+    if (wt) {
+      const [hh, mm] = state.hardStop.time.split(':').map(Number);
+      const buf = Number(state.hardStop.bufferMins) || 15;
+      const tot = ((hh || 0) * 60 + (mm || 0) - buf + 1440) % 1440;
+      wt.textContent = `Wrap by ${fmt12h(String(Math.floor(tot / 60)).padStart(2,'0') + ':' + String(tot % 60).padStart(2,'0'))}`;
+    }
   });
+  document.getElementById('hs-note')?.addEventListener('change', e => { state.hardStop.note = e.target.value.trim(); saveState(); });
+  document.getElementById('hs-buffer')?.addEventListener('change', e => { state.hardStop.bufferMins = Number(e.target.value) || 15; saveState(); render(); });
   document.getElementById('anchor-done-btn')?.addEventListener('click', () => {
     state.anchorHabit.done = !state.anchorHabit.done;
     if (state.anchorHabit.done) addXP(5, 'Anchor habit done!'); else saveState();
@@ -3801,6 +3841,7 @@ function renderTodayRoutines() {
           <div class="flex items-center gap-1.5 shrink-0">
             <span class="text-[11px] px-2 py-0.5 rounded-full surface-muted text-muted">${r.minutes}m</span>
             <button type="button" data-edit-routine="${r.id}" class="text-[11px] font-semibold text-accent hover:underline">Edit</button>
+            <button type="button" data-del-routine="${r.id}" class="text-muted hover:text-terra-500 p-0.5" title="Delete routine"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
           </div>
         </div>
         <ul class="space-y-1.5 text-xs text-muted mb-4 flex-1">${r.steps.map((s, i) => `<li class="flex gap-2"><span class="font-semibold text-accent">${i + 1}.</span><span>${escapeHtml(s)}</span></li>`).join('')}</ul>
@@ -3998,7 +4039,7 @@ function openShiftEditor(shiftId) {
 
 function renderTodaySchedule() {
   const hour = new Date().getHours();
-  const blocks = (Array.isArray(state.dayBlocks) && state.dayBlocks.length ? state.dayBlocks : DEFAULT_STATE.dayBlocks)
+  const blocks = (Array.isArray(state.dayBlocks) ? state.dayBlocks : DEFAULT_STATE.dayBlocks)
     .map(b => ({ ...b, active: isHourInBlock(hour, b.startHour, b.endHour) }));
   return `
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -4007,12 +4048,13 @@ function renderTodaySchedule() {
           <h3 class="text-base font-bold">Right Now &amp; Day Blocks</h3>
           <button type="button" id="btn-add-dayblock" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent">+ Add Block</button>
         </div>
-        ${blocks.map(b => `<div class="p-3.5 rounded-xl border ${b.active ? 'border-calm-500 bg-accent-soft' : 'border-theme surface-muted'}">
+        ${blocks.length === 0 ? `<p class="text-xs text-muted py-3 text-center">No day blocks set. Tap <strong>+ Add Block</strong> anytime to add one.</p>` : blocks.map((b, idx) => `<div class="p-3.5 rounded-xl border ${b.active ? 'border-calm-500 bg-accent-soft' : 'border-theme surface-muted'}">
           <div class="flex items-center justify-between gap-2 text-xs font-semibold">
             <span>${escapeHtml(b.slot)} ${b.active ? '· Now' : ''}</span>
             <div class="flex items-center gap-2 shrink-0">
               <span class="text-muted">${fmtHourLabel(b.startHour)} – ${fmtHourLabel(b.endHour)}</span>
-              <button type="button" data-edit-db="${b.id}" class="text-accent hover:underline">Edit</button>
+              <button type="button" data-edit-db="${escapeHtml(b.id || String(idx))}" class="text-accent hover:underline">Edit</button>
+              <button type="button" data-del-db="${escapeHtml(b.id || String(idx))}" class="text-muted hover:text-terra-500 p-0.5" title="Delete day block"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
             </div>
           </div>
           <div class="text-sm mt-1">${escapeHtml(b.focus)}</div>
@@ -4152,6 +4194,29 @@ function bindToday() {
   document.getElementById('clear-done-tasks')?.addEventListener('click', () => { state.tasks = state.tasks.filter(t => !t.done); saveState(); render(); });
   document.getElementById('btn-new-routine')?.addEventListener('click', () => openRoutineEditor(null));
   document.querySelectorAll('[data-edit-routine]').forEach(b => b.addEventListener('click', () => openRoutineEditor(b.dataset.editRoutine)));
+  document.querySelectorAll('[data-del-routine]').forEach(b => b.addEventListener('click', () => {
+    const rid = b.dataset.delRoutine;
+    const idx = state.routines.findIndex(r => String(r.id) === String(rid));
+    if (idx < 0) return;
+    const removed = state.routines[idx];
+    state.routines.splice(idx, 1);
+    if (state.activeRoutine?.id === removed.id) state.activeRoutine = null;
+    saveState();
+    showToast('Routine deleted.', () => { state.routines.splice(idx, 0, removed); saveState(); render(); });
+    render();
+  }));
+  document.querySelectorAll('[data-del-db]').forEach(b => b.addEventListener('click', () => {
+    const bid = b.dataset.delDb;
+    if (!Array.isArray(state.dayBlocks)) state.dayBlocks = structuredClone(DEFAULT_STATE.dayBlocks);
+    let idx = state.dayBlocks.findIndex(x => String(x.id) === String(bid));
+    if (idx < 0 && /^\d+$/.test(bid)) idx = Number(bid);
+    if (idx < 0 || idx >= state.dayBlocks.length) return;
+    const removed = state.dayBlocks[idx];
+    state.dayBlocks.splice(idx, 1);
+    saveState();
+    showToast('Day block deleted.', () => { state.dayBlocks.splice(idx, 0, removed); saveState(); render(); });
+    render();
+  }));
   document.querySelectorAll('[data-add-nd-routine]').forEach(b => b.addEventListener('click', () => {
     const tpl = ND_ROUTINE_TEMPLATES.find(x => x.id === b.dataset.addNdRoutine);
     if (!tpl) return;
@@ -5088,10 +5153,10 @@ function renderWkSession() {
           <p class="text-xs text-muted mt-0.5 truncate">${escapeHtml(preset.label)}${(state.fitnessPrefs.focusAreas || []).length ? ` · Focus: ${escapeHtml(state.fitnessPrefs.focusAreas.join(', '))}` : ''} · ${escapeHtml(gymLabel)} · ${state.currentWorkout.length} moves</p>
         </div>
         <div class="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
-          <button id="regen-wk" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold surface-muted hover:opacity-85" title="Shuffle new workout">Shuffle</button>
-          <button id="restart-wk" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold surface-muted hover:opacity-85" title="Reset checkoffs &amp; logs">Reset</button>
-          <button id="toggle-wk-controls" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold surface-muted flex items-center gap-1">${showControls ? 'Hide' : 'Adjust'}<i data-lucide="${showControls ? 'chevron-up' : 'sliders-horizontal'}" class="w-3.5 h-3.5"></i></button>
-          <button id="finish-wk" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sage-500 text-white">Finish</button>
+          <button type="button" id="regen-wk" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold surface-muted hover:opacity-85" title="Shuffle new workout">Shuffle</button>
+          <button type="button" id="restart-wk" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold surface-muted hover:opacity-85" title="Reset checkoffs &amp; logs">Reset</button>
+          <button type="button" id="toggle-wk-controls" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold surface-muted flex items-center gap-1">${showControls ? 'Hide' : 'Adjust'}<i data-lucide="${showControls ? 'chevron-up' : 'sliders-horizontal'}" class="w-3.5 h-3.5"></i></button>
+          <button type="button" id="finish-wk" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sage-500 text-white">Finish</button>
         </div>
       </div>
 
@@ -5692,7 +5757,7 @@ function openAddExerciseModal() {
 
 function bindWorkout() {
   document.querySelectorAll('[data-wk-sub]').forEach(b => b.addEventListener('click', () => { if (b.dataset.wkSub !== 'session') { stopStretchTimer(); state.wkStretchOpen = false; } state.workoutSub = b.dataset.wkSub; saveState(); render(); }));
-  document.getElementById('toggle-wk-controls')?.addEventListener('click', () => { state.wkControlsOpen = !state.wkControlsOpen; render(); });
+  document.getElementById('toggle-wk-controls')?.addEventListener('click', () => { state.wkControlsOpen = !state.wkControlsOpen; saveState(); render(); });
   document.getElementById('go-wk-setup')?.addEventListener('click', () => { state.workoutSub = 'setup'; saveState(); render(); });
   document.querySelectorAll('[data-coach-action]').forEach(b => b.addEventListener('click', () => {
     const act = b.dataset.coachAction;
@@ -5775,7 +5840,7 @@ function bindWorkout() {
   document.getElementById('rest-stop')?.addEventListener('click', () => { stopRestTimer(); render(); });
   document.getElementById('btn-rest-day')?.addEventListener('click', () => {
     state.bodyCheck.rested = true;
-    state.workoutHistory.unshift({ title: 'Rest & Active Recovery Day', sets: 0, date: new Date().toLocaleDateString() });
+    if (!Array.isArray(state.workoutHistory)) state.workoutHistory = []; state.workoutHistory.unshift({ title: 'Rest & Active Recovery Day', sets: 0, date: new Date().toLocaleDateString() });
     addXP(10, 'Rest day honored — recovery builds strength!');
     render();
   });
@@ -5805,7 +5870,7 @@ function bindWorkout() {
     `);
     document.getElementById('mvm-done')?.addEventListener('click', () => {
       state.bodyCheck.moved = true; state.workoutLogCount++;
-      state.workoutHistory.unshift({ title: '5-Min Minimum Viable Movement', sets: 4, date: new Date().toLocaleDateString() });
+      if (!Array.isArray(state.workoutHistory)) state.workoutHistory = []; state.workoutHistory.unshift({ title: '5-Min Minimum Viable Movement', sets: 4, date: new Date().toLocaleDateString() });
       closeDetailModal(); addXP(20, 'Minimum Viable Movement logged!'); render();
     });
   });
@@ -5998,6 +6063,12 @@ function bindWorkout() {
     state.exerciseNotes[inp.dataset.exNote] = inp.value.trim(); saveState();
   }));
   document.getElementById('restart-wk')?.addEventListener('click', () => {
+    const snap = {
+      workoutCheckoffs: structuredClone(state.workoutCheckoffs || {}),
+      warmupCheckoffs: structuredClone(state.warmupCheckoffs || {}),
+      setLogs: structuredClone(state.setLogs || {}),
+      exCompletions: structuredClone(state.exCompletions || {})
+    };
     state.workoutCheckoffs = {};
     state.warmupCheckoffs = {};
     state.wkWarmupActive = false;
@@ -6006,9 +6077,19 @@ function bindWorkout() {
     if (state.setLogs) {
       (state.currentWorkout || []).forEach(ex => { if (ex?.id) delete state.setLogs[ex.id]; });
     }
+    if (state.exCompletions) {
+      (state.currentWorkout || []).forEach(ex => { if (ex?.id) delete state.exCompletions[ex.id]; });
+    }
+    (state.currentWorkout || []).forEach(ex => { if (ex) ensureSetLogs(ex); });
     stopRestTimer(); stopExTimer();
     saveState();
-    showToast('Workout reset to a clean slate.');
+    showToast('Workout reset to a clean slate.', () => {
+      state.workoutCheckoffs = snap.workoutCheckoffs;
+      state.warmupCheckoffs = snap.warmupCheckoffs;
+      state.setLogs = snap.setLogs;
+      state.exCompletions = snap.exCompletions;
+      saveState(); render();
+    });
     render();
   });
   document.getElementById('regen-wk')?.addEventListener('click', () => {
@@ -7003,7 +7084,7 @@ function viewFocus() {
   return `
     <div class="space-y-5">
       <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div><h2 class="text-2xl font-bold tracking-tight">Focus & Calm</h2><p class="text-sm text-muted">Evidence-based timer, ambient noise, cyclic sighing, CBT/DBT reset &amp; symptom tracking. <button type="button" data-open-evidence="ADHD" class="text-accent font-semibold hover:underline">Science</button></p></div>
+        <div><h2 class="text-2xl font-bold tracking-tight">Wellness</h2><p class="text-sm text-muted">Evidence-based timer, ambient noise, cyclic sighing, CBT/DBT reset &amp; symptom tracking. <button type="button" data-open-evidence="ADHD" class="text-accent font-semibold hover:underline">Science</button></p></div>
         ${subTabs([['focus', 'Focus Timer'], ['reset', 'Breathe & RSD'], ['workbook', 'Workbook'], ['cycle', 'Cycle']], sub, 'data-foc-sub')}
       </div>
       ${sub === 'focus' ? renderWelFocus(false) : sub === 'reset' ? renderWelReset() : sub === 'workbook' ? renderWelWorkbook() : renderWelCycle()}
@@ -7999,11 +8080,28 @@ function bindFocus() {
   document.querySelectorAll('[data-sensory]').forEach(b => b.addEventListener('click', () => { const k = b.dataset.sensory; state.sensoryChecks[k] = !state.sensoryChecks[k]; saveState(); render(); }));
   document.querySelectorAll('[data-breath-pat]').forEach(b => b.addEventListener('click', () => { stopBreathing(); state.breathPattern = b.dataset.breathPat; saveState(); render(); }));
   document.getElementById('breath-toggle')?.addEventListener('click', () => { if (breathRunning) { stopBreathing(); render(); } else { startBreathing(); document.getElementById('breath-toggle').textContent = 'Stop'; } });
+  ['rsd-f', 'rsd-t', 'rsd-r'].forEach((id, i) => {
+    const key = ['feeling', 'thought', 'reframe'][i];
+    document.getElementById(id)?.addEventListener('input', e => {
+      if (!state.rsdState) state.rsdState = { feeling: '', thought: '', reframe: '' };
+      state.rsdState[key] = e.target.value;
+      saveState();
+    });
+  });
   document.getElementById('rsd-save')?.addEventListener('click', () => {
-    const f = document.getElementById('rsd-f').value.trim(), t = document.getElementById('rsd-t').value.trim(), r = document.getElementById('rsd-r').value.trim();
-    state.rsdState = { feeling: f, thought: t, reframe: r };
-    if (f || r) state.reflections.unshift({ id: 'ref-' + Date.now(), date: new Date().toLocaleDateString(), type: 'RSD Reset', text: `${f ? f + ' → ' : ''}${r || t}` });
-    addXP(15, 'RSD reset saved');
+    const f = (document.getElementById('rsd-f')?.value || '').trim();
+    const t = (document.getElementById('rsd-t')?.value || '').trim();
+    const r = (document.getElementById('rsd-r')?.value || '').trim();
+    if (!f && !t && !r) { showToast('Jot at least one feeling, thought, or reframe first.'); return; }
+    const parts = [];
+    if (f) parts.push(`Feeling: ${f}`);
+    if (t) parts.push(`Story: ${t}`);
+    if (r) parts.push(`Reframe: ${r}`);
+    if (!Array.isArray(state.reflections)) state.reflections = [];
+    state.reflections.unshift({ id: 'ref-' + Date.now(), date: new Date().toLocaleDateString(), type: 'RSD Reset', text: parts.join(' · ') });
+    state.rsdState = { feeling: '', thought: '', reframe: '' };
+    saveState();
+    addXP(15, 'RSD reset saved to Reflections');
     render();
   });
   document.getElementById('wb-next-prompt')?.addEventListener('click', () => { state.wbPromptIdx = ((state.wbPromptIdx || 0) + 1) % WB_PROMPTS.length; saveState(); render(); });
@@ -8386,7 +8484,14 @@ document.getElementById('import-file-input')?.addEventListener('change', e => {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const parsed = JSON.parse(String(reader.result));
+      let rawStr = String(reader.result || '').replace(/^\uFEFF/, '').trim();
+      rawStr = rawStr.replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'");
+      if (!rawStr.startsWith('{') && !rawStr.startsWith('[')) {
+        const firstBrace = rawStr.indexOf('{');
+        const lastBrace = rawStr.lastIndexOf('}');
+        if (firstBrace !== -1 && lastBrace > firstBrace) rawStr = rawStr.slice(firstBrace, lastBrace + 1);
+      }
+      const parsed = JSON.parse(rawStr);
       const prevSnapshot = structuredClone(state);
       const res = normalizeAndMergeState(parsed, state, { isImport: true });
       if (!res.ok) {

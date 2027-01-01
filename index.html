@@ -40,7 +40,7 @@
           <span id="nav-task-badge" class="ml-auto text-[11px] px-2 py-0.5 rounded-full surface-muted text-muted font-medium">0</span>
         </button>
         <button data-nav="focus" class="tab-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-left">
-          <i data-lucide="timer" class="w-4 h-4 shrink-0"></i><span>Focus</span>
+          <i data-lucide="heart-pulse" class="w-4 h-4 shrink-0"></i><span>Wellness</span>
           <span id="nav-timer-dot" class="ml-auto w-2 h-2 rounded-full bg-sage-500 hidden"></span>
         </button>
         <button data-nav="workout" class="tab-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-left">
@@ -101,7 +101,7 @@
   <!-- Mobile Bottom Tabs (6 core tabs) -->
   <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-theme flex items-center justify-around px-1 pt-1.5 pb-2" style="background: var(--surface);" aria-label="Mobile navigation">
     <button data-nav="home" class="mobile-tab flex flex-col items-center justify-center gap-0.5 min-w-[44px] py-1 rounded-xl text-[10px] leading-tight font-medium text-muted"><i data-lucide="home" class="w-5 h-5"></i><span>Home</span></button>
-    <button data-nav="focus" class="mobile-tab flex flex-col items-center justify-center gap-0.5 min-w-[44px] py-1 rounded-xl text-[10px] leading-tight font-medium text-muted"><i data-lucide="timer" class="w-5 h-5"></i><span>Focus</span></button>
+    <button data-nav="focus" class="mobile-tab flex flex-col items-center justify-center gap-0.5 min-w-[44px] py-1 rounded-xl text-[10px] leading-tight font-medium text-muted"><i data-lucide="heart-pulse" class="w-5 h-5"></i><span>Wellness</span></button>
     <button data-nav="workout" class="mobile-tab flex flex-col items-center justify-center gap-0.5 min-w-[44px] py-1 rounded-xl text-[10px] leading-tight font-medium text-muted"><i data-lucide="dumbbell" class="w-5 h-5"></i><span>Workouts</span></button>
     <button data-nav="meals" class="mobile-tab flex flex-col items-center justify-center gap-0.5 min-w-[44px] py-1 rounded-xl text-[10px] leading-tight font-medium text-muted"><i data-lucide="utensils" class="w-5 h-5"></i><span>Fuel</span></button>
     <button data-nav="school" class="mobile-tab flex flex-col items-center justify-center gap-0.5 min-w-[44px] py-1 rounded-xl text-[10px] leading-tight font-medium text-muted"><i data-lucide="graduation-cap" class="w-5 h-5"></i><span>School</span></button>
@@ -153,7 +153,7 @@
   </div>
 
   <!-- Hidden file input for JSON import -->
-  <input id="import-file-input" type="file" accept=".json,application/json" class="hidden" />
+  <input id="import-file-input" type="file" accept=".json,.txt,application/json,text/plain" class="hidden" />
 
   <!-- Toast Container -->
   <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-xs w-full px-2 sm:px-0"></div>
