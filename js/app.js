@@ -19,11 +19,19 @@ const STORAGE_KEY = 'aviva_adhd_coach_full_v3';
   `).join('');
 })();
 
+// Clinically grounded Executive Function Support Domains (BRIEF-A: Roth, Isquith & Gioia, 2005; Barkley, 2015)
 const BRAIN_TYPES = {
-  hyperfocused_achiever: { label: 'Hyperfocused Achiever', desc: 'Deep momentum when engaged; needs gentle transition cues and rest reminders.' },
-  creative_wanderer: { label: 'Creative Wanderer', desc: 'Big ideas and associative leaps; thrives on visual capture and tiny anchors.' },
-  time_blind_sprinter: { label: 'Time-Blind Sprinter', desc: 'Works best with visible countdowns, short sprints, and realistic buffers.' },
-  sensitive_perfectionist: { label: 'Sensitive Perfectionist', desc: 'High care & standards; benefits from "good enough" drafts and RSD grounding.' }
+  time_management: { label: 'Time Management & Transitions', desc: 'Externalized countdowns, transition buffers & backward leave-time planning (Barkley, 2015; Toplak et al., 2006).' },
+  task_initiation: { label: 'Task Initiation & Activation', desc: '2-minute behavioral activation steps & micro-sprints to lower task-aversion friction (Ramsay, 2020, Adult ADHD CBT).' },
+  working_memory: { label: 'Working Memory & Offloading', desc: 'Brain Dump, Parking Lot & visual checklists to protect working memory (Risko & Gilbert, 2016).' },
+  emotional_regulation: { label: 'Emotional Regulation & Reappraisal', desc: 'Affect labeling, CBT cognitive reappraisal & DBT "Check the Facts" (Lieberman et al., 2007; Beck; Linehan).' },
+  sensory_overload: { label: 'Sensory & Overload Protection', desc: 'Low-stimulation themes, reduced motion & Gentle/Survival pacing for sensory reactivity (DSM-5-TR accommodations).' }
+};
+const LEGACY_BRAIN_TYPE_MAP = {
+  time_blind_sprinter: 'time_management',
+  hyperfocused_achiever: 'task_initiation',
+  creative_wanderer: 'working_memory',
+  sensitive_perfectionist: 'emotional_regulation'
 };
 
 const COACHING_STYLES = { warm: 'Warm & Gentle', direct: 'Direct & Structured', playful: 'Playful & Light' };
@@ -221,7 +229,7 @@ const ACHIEVEMENTS_DEF = [
 const DEFAULT_STATE = {
   user: {
     name: 'Friend',
-    brainType: 'time_blind_sprinter',
+    brainType: 'time_management',
     coachingStyle: 'warm',
     theme: 'calm', // 'calm' | 'emerald' | 'amber'
     darkMode: false,
@@ -596,6 +604,12 @@ function normalizeAndMergeState(rawInput, baseState, opts = {}) {
   if (isImport && p.onboarded !== false) {
     base.onboarded = true;
   }
+
+  // Migrate legacy coaching archetypes to clinical Executive Function Support Domains
+  if (base.user?.brainType && LEGACY_BRAIN_TYPE_MAP[base.user.brainType]) {
+    base.user.brainType = LEGACY_BRAIN_TYPE_MAP[base.user.brainType];
+  }
+  if (!BRAIN_TYPES[base.user?.brainType]) base.user.brainType = 'time_management';
 
   // Normalize legacy tab & sub-tab names
   if (base.activeTab === 'today') { base.activeTab = 'home'; if (!base.homeSub) base.homeSub = base.todaySub || 'tasks'; }
@@ -2226,7 +2240,7 @@ const EVIDENCE_LIBRARY = [
   {
     domain: 'ADHD & Executive Function',
     icon: 'timer',
-    sources: 'Barkley (2015) · Ramsay (2020, Adult ADHD CBT) · Söderlund et al. (2007, 2016) · Risko & Gilbert (2016)',
+    sources: 'DSM-5-TR / ICD-11 · BRIEF-A (Roth et al., 2005) · Barkley (2015) · Ramsay (2020, Adult ADHD CBT) · Söderlund et al. (2007, 2016) · Risko & Gilbert (2016)',
     details: 'Visible ring timers externalize time to counter time-blindness; 5-min "Just Start" sprints use Behavioral Activation to lower initiation friction; Brown/Pink noise leverages the Moderate Brain Arousal (stochastic resonance) model; the Parking Lot applies Cognitive Offloading to protect working memory.'
   },
   {
@@ -7108,7 +7122,7 @@ function renderWelFocus(zen = false) {
           <span class="text-xs font-bold uppercase tracking-wider text-accent">Zen Mode</span>
           <button id="toggle-zen" class="px-3 py-1.5 rounded-lg text-xs font-semibold surface-muted flex items-center gap-1"><i data-lucide="minimize-2" class="w-3.5 h-3.5"></i>Exit Zen</button>
         </div>
-        <div class="text-sm font-semibold">${escapeHtml(state.timer.label)}</div>
+        <div class="text-sm font-semibold w-full max-w-full px-2 break-words text-center leading-snug">${escapeHtml(state.timer.label)}</div>
         ${state.timer.intention ? `<div class="text-xs text-muted italic">"${escapeHtml(state.timer.intention)}"</div>` : ''}
         <div class="relative w-56 h-56 flex items-center justify-center">
           <svg class="w-56 h-56 -rotate-90" viewBox="0 0 200 200"><circle cx="100" cy="100" r="88" fill="none" stroke="currentColor" stroke-width="10" class="text-slate-200 dark:text-slate-700" /><circle id="timer-progress-ring" cx="100" cy="100" r="88" fill="none" stroke="${state.timer.mode === 'work' ? '#3b6e8c' : '#4d8b7a'}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${offset}" style="transition: stroke-dashoffset 0.5s linear;" /></svg>
@@ -7150,7 +7164,7 @@ function renderWelFocus(zen = false) {
         </div>
 
         <div class="text-xs font-semibold uppercase text-muted mb-0.5">${state.timer.mode === 'work' ? 'Focus Sprint' : 'Gentle Break'}</div>
-        <div class="text-sm font-semibold mb-3 truncate max-w-md">${escapeHtml(state.timer.label)}</div>
+        <div class="text-sm font-semibold mb-3 w-full max-w-full px-2 break-words text-center leading-snug">${escapeHtml(state.timer.label)}</div>
 
         <div class="relative w-52 h-52 flex items-center justify-center mb-4">
           <svg class="w-52 h-52 -rotate-90" viewBox="0 0 200 200"><circle cx="100" cy="100" r="88" fill="none" stroke="currentColor" stroke-width="10" class="text-slate-200 dark:text-slate-700" /><circle id="timer-progress-ring" cx="100" cy="100" r="88" fill="none" stroke="${state.timer.mode === 'work' ? '#3b6e8c' : '#4d8b7a'}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${offset}" style="transition: stroke-dashoffset 0.5s linear;" /></svg>
@@ -7454,25 +7468,40 @@ function applyImportedCycleData(info, sourceLabel = 'Apple Health') {
   return true;
 }
 
+function parseHealthNum(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (v === null || v === undefined) return 0;
+  const m = String(v).replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+  return m ? Number(m[0]) : 0;
+}
+
 function applyImportedFoodData(summary, sourceLabel = 'Apple Health') {
   if (!summary) return false;
-  const cal = Math.round(Number(summary.cal) || 0);
-  const protein = Math.round(Number(summary.protein) || 0);
-  const carbs = Math.round(Number(summary.carbs) || 0);
-  const fat = Math.round(Number(summary.fat) || 0);
-  const fiber = Math.round(Number(summary.fiber) || 0);
-  const waterOz = Math.round(Number(summary.waterOz) || 0);
-  const activeBurn = Math.round(Number(summary.activeBurn) || 0);
+  const cal = Math.round(parseHealthNum(summary.cal ?? summary.calories ?? summary.energy));
+  const protein = Math.round(parseHealthNum(summary.protein ?? summary.proteinG));
+  const carbs = Math.round(parseHealthNum(summary.carbs ?? summary.carbohydrates));
+  const fat = Math.round(parseHealthNum(summary.fat ?? summary.fatTotal));
+  const fiber = Math.round(parseHealthNum(summary.fiber));
+  let waterOz = parseHealthNum(summary.waterOz ?? summary.water);
+  if (!waterOz && summary.waterMl) waterOz = parseHealthNum(summary.waterMl) / 29.5735;
+  if (!waterOz && summary.waterL) waterOz = parseHealthNum(summary.waterL) * 33.814;
+  if (!waterOz && summary.waterCups) waterOz = parseHealthNum(summary.waterCups) * 8;
+  waterOz = Math.round(waterOz);
+  const activeBurn = Math.round(parseHealthNum(summary.activeBurn ?? summary.activeEnergy));
   const dateStr = summary.date || new Date().toISOString().slice(0, 10);
-  if (cal <= 0 && protein <= 0 && waterOz <= 0 && activeBurn <= 0) return false;
+  if (cal <= 0 && protein <= 0 && carbs <= 0 && fat <= 0 && fiber <= 0 && waterOz <= 0 && activeBurn <= 0) return false;
 
   const ah = ensureAppleHealthState();
   ah.lastFood = new Date().toLocaleDateString();
   ah.source = sourceLabel;
   ah.foodSummary = { date: dateStr, cal, protein, carbs, fat, fiber, waterOz, activeBurn };
 
-  if (waterOz >= 16) state.bodyCheck.water = true;
-  if (cal > 0 || protein > 0) {
+  if (waterOz > 0) {
+    const waterCups = Math.max(1, Math.round(waterOz / 8));
+    state.hydration = Math.max(Number(state.hydration) || 0, waterCups);
+    if (waterOz >= 8) state.bodyCheck.water = true;
+  }
+  if (cal > 0 || protein > 0 || carbs > 0 || fat > 0 || fiber > 0) {
     const syncId = 'm-ah-' + dateStr;
     const entry = {
       id: syncId,
@@ -7481,6 +7510,7 @@ function applyImportedFoodData(summary, sourceLabel = 'Apple Health') {
       cat: 'Snacks',
       time: sourceLabel.includes('Shortcut') ? 'Shortcut' : 'Synced'
     };
+    if (!Array.isArray(state.meals)) state.meals = [];
     const idx = state.meals.findIndex(m => m.id === syncId);
     if (idx >= 0) state.meals[idx] = entry;
     else state.meals.unshift(entry);
@@ -7564,6 +7594,8 @@ function createAppleHealthXmlAccumulator(scope) {
       } else if (type === 'HKQuantityTypeIdentifierDietaryWater') {
         if (unit === 'ml') val /= 29.5735;
         else if (unit === 'l') val *= 33.814;
+        else if (unit.startsWith('cup')) val *= 8;
+        else if (unit.startsWith('pt')) val *= 16;
         bucket.waterOz += val;
       } else if (type === 'HKQuantityTypeIdentifierActiveEnergyBurned') {
         if (unit === 'kj') val /= 4.184;
@@ -7714,6 +7746,9 @@ function parseAppleHealthPayload(rawText, scope = 'body') {
           fat: data.fat ?? 0,
           fiber: data.fiber ?? 0,
           waterOz: data.waterOz ?? data.water ?? 0,
+          waterMl: data.waterMl ?? 0,
+          waterL: data.waterL ?? 0,
+          waterCups: data.waterCups ?? 0,
           activeBurn: data.activeBurn ?? data.activeEnergy ?? 0
         }, 'Apple Health JSON');
         return ok ? { ok: true, msg: 'Food & hydration synced from Apple Health!' } : { ok: false, msg: 'Include cal, protein, waterOz, or activeBurn in JSON.' };
@@ -7779,37 +7814,41 @@ function parseAppleHealthPayload(rawText, scope = 'body') {
 function checkAppleHealthUrlHash() {
   try {
     const hash = window.location?.hash || '';
-    if (!hash.startsWith('#health=')) return;
-    const raw = decodeURIComponent(hash.slice(8));
-    const data = JSON.parse(raw);
+    const search = window.location?.search || '';
+    let data = null;
+    if (hash.startsWith('#health=')) {
+      const raw = decodeURIComponent(hash.slice(8)).replace(/[\u201C\u201D]/g, '"');
+      data = JSON.parse(raw);
+    } else if (search) {
+      const sp = new URLSearchParams(search);
+      if (sp.has('health')) {
+        data = JSON.parse(decodeURIComponent(sp.get('health')).replace(/[\u201C\u201D]/g, '"'));
+      } else if (sp.has('cal') || sp.has('calories') || sp.has('protein') || sp.has('waterOz') || sp.has('water') || sp.has('waterMl') || sp.has('waterCups') || sp.has('weight') || sp.has('periodStart') || sp.has('phase')) {
+        data = Object.fromEntries(sp.entries());
+      }
+    }
+    if (!data || typeof data !== 'object') return false;
     const msgs = [];
     if (data.weight || data.weightLb) {
-      const n = applyImportedBodyMetrics([{ date: data.date || new Date().toLocaleDateString(), weight: data.weight || data.weightLb, waist: data.waist || '' }], 'iOS Shortcut');
+      const n = applyImportedBodyMetrics([{ date: data.date || new Date().toLocaleDateString(), weight: parseHealthNum(data.weight || data.weightLb), waist: data.waist ? parseHealthNum(data.waist) : '' }], 'iOS Shortcut');
       if (n) msgs.push('body weight');
     }
     if (data.phase || data.periodStart) {
       const ok = applyImportedCycleData({ phase: data.phase, periodStart: data.periodStart, date: data.date }, 'iOS Shortcut');
       if (ok) msgs.push(`cycle (${state.cyclePhase})`);
     }
-    if (data.cal || data.calories || data.protein || data.waterOz || data.activeBurn) {
-      const ok = applyImportedFoodData({
-        date: data.date || new Date().toISOString().slice(0, 10),
-        cal: data.cal ?? data.calories ?? 0,
-        protein: data.protein ?? 0,
-        carbs: data.carbs ?? 0,
-        fat: data.fat ?? 0,
-        fiber: data.fiber ?? 0,
-        waterOz: data.waterOz ?? data.water ?? 0,
-        activeBurn: data.activeBurn ?? 0
-      }, 'iOS Shortcut');
+    if (data.cal || data.calories || data.energy || data.protein || data.carbs || data.fat || data.fiber || data.waterOz || data.water || data.waterMl || data.waterCups || data.waterL || data.activeBurn || data.activeEnergy) {
+      const ok = applyImportedFoodData(data, 'iOS Shortcut');
       if (ok) msgs.push('food & hydration');
     }
     if (msgs.length) {
       saveState();
       if (typeof showToast === 'function') showToast(`Apple Health synced: ${msgs.join(' & ')}`);
-      if (window.history?.replaceState) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      if (window.history?.replaceState) window.history.replaceState(null, '', window.location.pathname);
+      return true;
     }
   } catch (e) {}
+  return false;
 }
 
 let activeAhAbort = null;
@@ -8320,7 +8359,8 @@ function renderYouCal() {
     </div>
     <div><label class="block text-xs font-semibold text-muted mb-1">Name</label><input id="cal-name" type="text" value="${escapeHtml(state.user.name)}" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
     <div>
-      <span class="block text-xs font-semibold text-muted mb-1.5">Neurodivergence Focus (click to toggle)</span>
+      <span class="block text-xs font-semibold text-muted mb-0.5">Clinical Support Focus (click to toggle)</span>
+      <p class="text-[10px] text-muted mb-1.5">Selects evidence-based UI &amp; executive-function accommodations (DSM-5-TR / ICD-11 traits; not a diagnostic tool).</p>
       <div class="flex flex-wrap gap-1.5">
         ${Object.entries(ND_PROFILES).map(([k, p]) => {
           const on = activeNd.includes(k);
@@ -8328,7 +8368,11 @@ function renderYouCal() {
         }).join('')}
       </div>
     </div>
-    <div><label class="block text-xs font-semibold text-muted mb-1">Brain Pattern</label><select id="cal-brain" class="w-full px-3 py-2 rounded-xl text-sm">${Object.entries(BRAIN_TYPES).map(([k, v]) => `<option value="${k}" ${state.user.brainType === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select></div>
+    <div>
+      <label class="block text-xs font-semibold text-muted mb-1">Primary Executive Function Focus <span class="font-normal">(BRIEF-A / Barkley)</span></label>
+      <select id="cal-brain" class="w-full px-3 py-2 rounded-xl text-sm">${Object.entries(BRAIN_TYPES).map(([k, v]) => `<option value="${k}" ${(state.user.brainType || 'time_management') === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select>
+      <p id="cal-brain-desc" class="text-[11px] text-muted mt-1 leading-snug">${escapeHtml((BRAIN_TYPES[state.user.brainType] || BRAIN_TYPES.time_management).desc)}</p>
+    </div>
     <div><label class="block text-xs font-semibold text-muted mb-1">Coaching Style</label><select id="cal-style" class="w-full px-3 py-2 rounded-xl text-sm">${Object.entries(COACHING_STYLES).map(([k, v]) => `<option value="${k}" ${state.user.coachingStyle === k ? 'selected' : ''}>${typeof v === 'string' ? v : v.label}</option>`).join('')}</select></div>
     <div class="grid grid-cols-2 gap-3">
       <div><label class="block text-xs font-semibold text-muted mb-1">Medication Check-In</label><select id="cal-med" class="w-full px-3 py-2 rounded-xl text-sm">${['Not logged today', 'Taken', 'Skipped / Off day', 'No meds'].map(v => `<option ${state.user.medCheck === v ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
@@ -8401,6 +8445,10 @@ function bindYou() {
   }));
   document.getElementById('cal-go-wk-setup')?.addEventListener('click', () => { state.workoutSub = 'setup'; navigate('workout'); });
   document.getElementById('cal-go-meals')?.addEventListener('click', () => { state.mealsSub = 'prefs'; navigate('meals'); });
+  document.getElementById('cal-brain')?.addEventListener('change', e => {
+    const d = document.getElementById('cal-brain-desc');
+    if (d && BRAIN_TYPES[e.target.value]) d.textContent = BRAIN_TYPES[e.target.value].desc;
+  });
   document.getElementById('save-cal')?.addEventListener('click', () => {
     state.user.name = document.getElementById('cal-name').value.trim() || 'Friend';
     state.user.brainType = document.getElementById('cal-brain').value;
@@ -8538,6 +8586,18 @@ if (!state.currentWorkout || !state.currentWorkout.length) {
   state.currentWorkout = generateWorkoutRoundRobin(state.fitnessPrefs, state.workoutPreset);
 }
 syncNutritionFromBodyGoals();
+// Enforce Wellness tab label & icon even if an older cached index.html is active
+document.querySelectorAll('[data-nav="focus"]').forEach(btn => {
+  const sp = btn.querySelector('span');
+  if (sp) sp.textContent = 'Wellness';
+  const ic = btn.querySelector('[data-lucide], svg');
+  if (ic && ic.getAttribute && ic.getAttribute('data-lucide') !== 'heart-pulse') {
+    ic.setAttribute('data-lucide', 'heart-pulse');
+  }
+});
+if (typeof window !== 'undefined') {
+  window.addEventListener('hashchange', () => { if (checkAppleHealthUrlHash()) render(); });
+}
 checkAppleHealthUrlHash();
 render();
 
