@@ -286,7 +286,7 @@ const DEFAULT_STATE = {
   calorieGoal: 2450,
   proteinGoal: 135,
   _savedAt: 0,
-  dietaryNotes: 'No strict bans — sausage, almonds & pecans welcome.',
+  dietaryNotes: '',
   fuelFilter: 'all',     // 'all' | 'safe'
   savedMeals: [],        // user-favorited meals for 1-tap logging
   customRecipes: [],     // user-created recipes
@@ -335,6 +335,13 @@ const DEFAULT_STATE = {
     { id: 'r-evening', name: 'Evening Wind-Down', minutes: 15, steps: ['Brain dump tomorrow’s worries', 'Prep water & outfit', 'Plug phone away from bed', '3 slow breaths'] }
   ],
   activeRoutine: null,
+  userGoals: [],
+  customMenus: [],
+  ffChain: 'all',
+  ffFitOnly: false,
+  ffQuery: '',
+  safeFoods: [],
+  ndEatBarrier: 'overwhelmed',
   countdowns: [
     { id: 'cd1', title: 'Next Assignment Due', daysLeft: 1 },
     { id: 'cd2', title: 'Weekly Reset Day', daysLeft: 4 }
@@ -2432,6 +2439,221 @@ function subTabs(items, active, dataAttr) {
 }
 
 /* Context-aware Coach reply */
+/* ---------------- EVIDENCE-BASED GOAL PLAYBOOK ENGINE ---------------- */
+function buildCustomGoalStrategy(goal) {
+  const title = String(goal?.title || '').trim();
+  const target = String(goal?.target || '').trim();
+  const low = (title + ' ' + target).toLowerCase();
+
+  // Domain-matched peer-reviewed strategies + WOOP / Implementation Intentions (Gollwitzer 1999; Oettingen 2014)
+  if (/run|5k|10k|marathon|cardio|walk|steps|jog|swim|bike|cycl/.test(low)) {
+    return {
+      domain: 'Cardio & Endurance',
+      bestWay: 'Follow the 80/20 polarized rule (Seiler, 2010): keep ~80% of sessions at conversational Zone 2 pace and cap weekly volume increases at ≤10% to prevent overuse injury.',
+      nextMove: `Schedule 3 short sessions/wk and start with a 10-min easy pace block for "${title}".`,
+      taskText: `10-min easy starter session: ${title}`,
+      cite: 'Seiler (2010); ACSM'
+    };
+  }
+  if (/save|money|budget|debt|pay off|invest|financ|fund|\$/.test(low)) {
+    return {
+      domain: 'Financial Goal',
+      bestWay: 'Automate transfers on payday before discretionary spending ("pay yourself first" — Thaler & Benartzi, 2004) and set a weekly 5-min balance check.',
+      nextMove: `Divide ${target || 'your target'} by weeks remaining and set up one automatic recurring transfer.`,
+      taskText: `Set up recurring auto-transfer for: ${title}`,
+      cite: 'Thaler & Benartzi (2004)'
+    };
+  }
+  if (/exam|test|study|grade|gpa|class|course|cert|degree|thesis|paper|read|book|learn|language/.test(low)) {
+    return {
+      domain: 'Learning & Mastery',
+      bestWay: 'Use spaced retrieval practice (Cepeda et al., 2006; Roediger & Karpicke, 2006): short 15–25 min active-recall sessions spread across days beat cramming by ~2× on retention.',
+      nextMove: `Do one 15-min closed-book recall or reading sprint on "${title}" right after an existing daily anchor.`,
+      taskText: `15-min active-recall sprint: ${title}`,
+      cite: 'Cepeda et al. (2006); Roediger & Karpicke (2006)'
+    };
+  }
+  if (/sleep|bed|wake|insomnia|rest/.test(low)) {
+    return {
+      domain: 'Sleep & Circadian',
+      bestWay: 'Anchor a consistent wake time ±30 min daily, get 10–15 min morning outdoor light, cut caffeine 8–10h before bed (Drake et al., 2013), and dim screens 30 min prior.',
+      nextMove: `Set a 30-min wind-down alarm before your target bedtime for "${title}".`,
+      taskText: `Set 30-min bedtime wind-down cue: ${title}`,
+      cite: 'AASM; Drake et al. (2013)'
+    };
+  }
+  if (/job|career|resume|interview|apply|network|promot|portfolio/.test(low)) {
+    return {
+      domain: 'Career & Job Search',
+      bestWay: 'Focus on controllable weekly input targets (Locke & Latham, 2002): e.g. 2–3 tailored applications + 1 warm outreach/wk outperforms mass-applying and protects motivation.',
+      nextMove: `Pick 1 role or contact and spend 15 min tailoring your resume or message for "${title}".`,
+      taskText: `15-min focused career action: ${title}`,
+      cite: 'Locke & Latham (2002)'
+    };
+  }
+  if (/weight|muscle|lift|gym|strength|fat|protein|diet|eat|water|hydrat/.test(low)) {
+    return {
+      domain: 'Body & Nutrition',
+      bestWay: 'Pair progressive resistance training (2–4×/wk, 1–3 RIR) with daily protein (1.6–2.0 g/kg; Morton et al., 2018) and modest calorie adjustments (±250–500 kcal/day).',
+      nextMove: `Sync your target weight & body goal in Workouts → Setup so macros and sets auto-calibrate.`,
+      taskText: `Log today's protein & training step for: ${title}`,
+      cite: 'Morton et al. (2018); Schoenfeld et al. (2016)'
+    };
+  }
+  if (/meditat|mindful|stress|anxiet|calm|journal|therapy|mental/.test(low)) {
+    return {
+      domain: 'Mental Health & Regulation',
+      bestWay: '5 min/day of cyclic sighing (double inhale + long exhale) reduces daily anxiety and improves mood more than longer unstructured sessions (Balban et al., 2023).',
+      nextMove: `Anchor 3–5 min of guided breathing or journaling right after waking or before bed.`,
+      taskText: `5-min daily regulation check-in: ${title}`,
+      cite: 'Balban et al. (2023)'
+    };
+  }
+  // General goal: WOOP + Implementation Intentions + Habit Stacking
+  return {
+    domain: 'Personal Goal',
+    bestWay: 'Use an If-Then Implementation Intention (Gollwitzer, 1999) + Habit Stacking (Lally et al., 2010): tie a tiny 2–5 min starter step to an existing daily cue and pre-plan 1 obstacle workaround.',
+    nextMove: `Define "After [daily habit], I will spend 5 min on ${title}"${target ? ` (Target: ${target})` : ''}.`,
+    taskText: `5-min starter step: ${title}`,
+    cite: 'Gollwitzer (1999); Lally et al. (2010)'
+  };
+}
+
+function getFuelGapStrategy() {
+  const totals = getMealsTotals();
+  const targets = getMacroTargets();
+  const goalKey = state.fitnessPrefs?.goalKey || 'build_muscle';
+  const calLeft = Math.max(0, targets.cal - totals.cal);
+  const proLeft = Math.max(0, targets.protein - totals.protein);
+  const waterGoal = getHydrationTargetCups();
+  const waterLeft = Math.max(0, waterGoal - (Number(state.hydration) || 0));
+
+  if (proLeft === 0 && calLeft <= 150) {
+    return waterLeft > 0
+      ? `Macros on track! Finish ${waterLeft} more cup${waterLeft === 1 ? '' : 's'} of water to hit today's ${waterGoal}-cup hydration goal.`
+      : `Daily nutrition & hydration goals hit — great consistency.`;
+  }
+  const feedings = proLeft > 45 ? 2 : 1;
+  const perMealPro = Math.min(45, Math.max(20, Math.round(proLeft / feedings)));
+  if (goalKey === 'lose_fat') {
+    return proLeft > 0
+      ? `Best way to hit today's cut: prioritize ${proLeft}g protein (~${feedings}× ${perMealPro}g lean protein + high-fiber veg/fruit) within your ${calLeft} kcal left for satiety & muscle retention (Helms et al., 2014).`
+      : `Protein hit! Keep remaining ${calLeft} kcal focused on high-fiber produce & hydration to stay full.`;
+  }
+  if (goalKey === 'gain_weight') {
+    return `Best way to hit today's surplus: close ${calLeft} kcal & ${proLeft}g protein with ${feedings} ${perMealPro}g-protein meal${feedings > 1 ? 's' : ''} plus an easy liquid or calorie-dense add-on (shake, nut butter, olive oil).`;
+  }
+  return proLeft > 0
+    ? `Best way to hit today's fuel goal: split your remaining ${proLeft}g protein into ${feedings} feeding${feedings > 1 ? 's' : ''} of ~${perMealPro}g (25–40g/meal optimizes MPS; ISSN) with ${calLeft} kcal remaining.`
+    : `Protein hit! Fill remaining ${calLeft} kcal with quality carbs & healthy fats to fuel training and focus.`;
+}
+
+function getBodyGoalBestWay() {
+  const fp = state.fitnessPrefs || {};
+  const goalKey = fp.goalKey || 'build_muscle';
+  const gSpec = BODY_GOALS[goalKey] || BODY_GOALS.build_muscle;
+  const curW = Number(getCurrentBodyWeightLb()) || 0;
+  const targetW = Number(fp.targetWeightLb) || 0;
+  const hasWeightGoal = curW >= 60 && targetW >= 60 && Math.abs(targetW - curW) > 0.5;
+  const days = Number(fp.daysPerWeek) || 3;
+  const targets = getMacroTargets();
+
+  let paceNote = '';
+  if (hasWeightGoal) {
+    const diff = targetW - curW;
+    const absDiff = Math.abs(diff);
+    const wkRate = diff > 0 ? Math.max(0.25, Math.min(0.75, +(curW * 0.0035).toFixed(2))) : Math.max(0.5, Math.min(1.5, +(curW * 0.0075).toFixed(2)));
+    const estWks = Math.max(1, Math.round(absDiff / wkRate));
+    paceNote = `Sustainable pace: ~${wkRate} lb/wk (~${estWks} wks to ${targetW} lb). `;
+  }
+  return `${paceNote}Train ${days}×/wk at ${gSpec.reps} reps (${gSpec.rir}, ${gSpec.restSecs}s rest) + hit ~${targets.cal} kcal & ${targets.protein}g protein/day.`;
+}
+
+function computeGoalPlaybook() {
+  const items = [];
+  const fp = state.fitnessPrefs || {};
+  const goalKey = fp.goalKey || 'build_muscle';
+  const gSpec = BODY_GOALS[goalKey] || BODY_GOALS.build_muscle;
+  const curW = Number(getCurrentBodyWeightLb()) || 0;
+  const targetW = Number(fp.targetWeightLb) || 0;
+  const hasWeightGoal = curW >= 60 && targetW >= 60 && Math.abs(targetW - curW) > 0.5;
+
+  // 1. Body & Training Goal
+  items.push({
+    id: 'sys_body',
+    kind: 'system',
+    badge: 'Body & Training',
+    title: hasWeightGoal ? `${gSpec.label} (${curW} → ${targetW} lb)` : gSpec.label,
+    bestWay: getBodyGoalBestWay(),
+    cite: 'NSCA; Schoenfeld et al. (2016); Morton et al. (2018)',
+    actionLabel: 'Open Workouts',
+    actionNav: 'workout'
+  });
+
+  // 2. Nutrition & Hydration Goal
+  const totals = getMealsTotals();
+  const targets = getMacroTargets();
+  const waterGoal = getHydrationTargetCups();
+  items.push({
+    id: 'sys_fuel',
+    kind: 'system',
+    badge: 'Fuel & Hydration',
+    title: `${totals.protein}/${targets.protein}g protein · ${totals.cal}/${targets.cal} kcal · ${state.hydration}/${waterGoal} cups`,
+    bestWay: getFuelGapStrategy(),
+    cite: 'ISSN (2017); NASEM/ACSM',
+    actionLabel: 'Log Fuel',
+    actionNav: 'meals'
+  });
+
+  // 3. Sleep Goal
+  const sleepHrs = Number(state.user?.sleepGoalHrs) || 7.5;
+  items.push({
+    id: 'sys_sleep',
+    kind: 'system',
+    badge: 'Sleep Goal',
+    title: `${sleepHrs} hrs / night target`,
+    bestWay: `Protect a fixed wake window, stop caffeine 8–10h before bed (Drake et al., 2013), and start a 30-min dim-light wind-down ${sleepHrs + 0.5}h before wake time.`,
+    cite: 'AASM; Drake et al. (2013)',
+    actionLabel: 'Breathe & Wind Down',
+    actionNav: 'focus'
+  });
+
+  // 4. School / Study Goal (if active assignments exist)
+  const activeAssign = (state.assignments || []).filter(a => a.status !== 'Submitted').sort((a, b) => getAssignDueDays(a) - getAssignDueDays(b));
+  if (activeAssign.length) {
+    const top = activeAssign[0];
+    const spreadToday = computeStudySpread()[0]?.mins || 25;
+    const dueD = getAssignDueDays(top);
+    items.push({
+      id: 'sys_school',
+      kind: 'system',
+      badge: 'School Goal',
+      title: `${activeAssign.length} active · Next: ${top.title} (${dueD < 0 ? `${Math.abs(dueD)}d late` : dueD === 0 ? 'due today' : `${dueD}d left`})`,
+      bestWay: `Hit today's ${spreadToday}-min spaced-study pace in 15–25 min active-recall sprints rather than cramming (Cepeda et al., 2006).`,
+      cite: 'Cepeda et al. (2006); Roediger & Karpicke (2006)',
+      actionLabel: 'Open School',
+      actionNav: 'school'
+    });
+  }
+
+  // 5. Custom User Goals
+  (state.userGoals || []).forEach(g => {
+    const strat = buildCustomGoalStrategy(g);
+    items.push({
+      id: g.id,
+      kind: 'custom',
+      badge: strat.domain,
+      title: g.target ? `${g.title} (${g.target})` : g.title,
+      bestWay: `${strat.bestWay} Next move: ${strat.nextMove}`,
+      cite: strat.cite,
+      taskText: strat.taskText,
+      actionLabel: '+ Add Step to Tasks'
+    });
+  });
+
+  return items;
+}
+
 function generateCoachReply(text) {
   const q = text.toLowerCase();
   const open = state.tasks.filter(t => !t.done);
@@ -2441,6 +2663,11 @@ function generateCoachReply(text) {
   const dueSoon = [...state.assignments].filter(a => a.progress < 100).sort((a, b) => a.dueDays - b.dueDays)[0];
   const opener = state.user.coachingStyle === 'playful' ? "Okay brain, let's team up!" : state.user.coachingStyle === 'direct' ? "Cleanest next move:" : "I've got you — let's keep this gentle:";
 
+  if (q.includes('goal') || q.includes('playbook') || q.includes('reach') || q.includes('hit my') || q.includes('strategy') || q.includes('best way')) {
+    const pb = computeGoalPlaybook();
+    return `${opener} Here are the best science-backed ways to hit your active goals right now:\n` +
+      pb.map(p => `• **${p.badge} (${p.title}):** ${p.bestWay}`).join('\n');
+  }
   if (q.includes('pick') || q.includes('paralyzed') || q.includes('stuck') || q.includes('start')) {
     if (!next) return `${opener} Your list is clear! Drink water, stretch, and enjoy the breathing room.`;
     return `${opener} Skip the whole list and touch **"${next.title}"** (~${next.minutes}m). Spend 2 minutes setting up only. Stopping after 2 minutes still counts.`;
@@ -2470,7 +2697,7 @@ function generateCoachReply(text) {
 1. Lower noise or swap to **Brown Noise**.
 2. Dim light / close extra tabs.
 3. Check temperature, tight sleeves, or hunger.
-4. Give yourself 3 minutes in **Focus → Breathe & RSD**.`;
+4. Give yourself 3 minutes in **Wellness → Breathe & Reset**.`;
   }
   if (q.includes('time blind') || q.includes('leave') || q.includes('late')) {
     const lt = calcLeaveTimes();
@@ -2694,10 +2921,10 @@ function openOnboardingWizard(step = 1) {
         </div>
         <div class="grid grid-cols-[1fr_auto] gap-2 items-center pt-0.5">
           <div>
-            <label class="block text-[11px] font-semibold text-muted mb-1">Menstrual Cycle Sync?</label>
+            <label class="block text-[11px] font-semibold text-muted mb-1">Menstrual Cycle &amp; Symptom Tracking?</label>
             <select id="ob-trackcycle" class="w-full px-2.5 py-1.5 rounded-xl text-xs">
               <option value="ask" ${draft.tracksCycle === 'ask' ? 'selected' : ''}>Prefer not to say</option>
-              <option value="yes" ${draft.tracksCycle === 'yes' ? 'selected' : ''}>Yes, include cycle pacing</option>
+              <option value="yes" ${draft.tracksCycle === 'yes' ? 'selected' : ''}>Yes, track cycle &amp; symptoms</option>
               <option value="no" ${draft.tracksCycle === 'no' ? 'selected' : ''}>No thanks, keep it hidden</option>
             </select>
           </div>
@@ -2800,16 +3027,16 @@ function openOnboardingWizard(step = 1) {
           </div>
         </div>
         <div class="p-2.5 rounded-xl border border-theme surface-muted space-y-1.5">
-          <label class="block text-[11px] font-bold">Cycle Sync (Optional)</label>
-          ${draft.tracksCycle === 'no' ? `<p class="text-[11px] text-muted">Skipped — you chose not to track cycle right now. You can turn this on anytime in Focus → Cycle.</p>` : `
+          <label class="block text-[11px] font-bold">Cycle &amp; Symptom Tracking (Optional)</label>
+          ${draft.tracksCycle === 'no' ? `<p class="text-[11px] text-muted">Skipped — you chose not to track cycle right now. You can turn this on anytime in Wellness → Cycle.</p>` : `
           <select id="ob-cycle" class="w-full px-2.5 py-1.5 rounded-lg text-xs">
             <option value="skip" ${draft.cyclePhase === 'skip' ? 'selected' : ''}>Skip / not tracking right now</option>
-            <option value="menstrual" ${draft.cyclePhase === 'menstrual' ? 'selected' : ''}>Menstrual (rest &amp; low-friction)</option>
-            <option value="follicular" ${draft.cyclePhase === 'follicular' ? 'selected' : ''}>Follicular (building energy)</option>
-            <option value="ovulatory" ${draft.cyclePhase === 'ovulatory' ? 'selected' : ''}>Ovulatory (peak focus &amp; strength)</option>
-            <option value="luteal" ${draft.cyclePhase === 'luteal' ? 'selected' : ''}>Luteal (gentle pacing &amp; extra care)</option>
+            <option value="menstrual" ${draft.cyclePhase === 'menstrual' ? 'selected' : ''}>Menstrual (bleed days — autoregulate by symptoms)</option>
+            <option value="follicular" ${draft.cyclePhase === 'follicular' ? 'selected' : ''}>Follicular (early-to-mid cycle)</option>
+            <option value="ovulatory" ${draft.cyclePhase === 'ovulatory' ? 'selected' : ''}>Ovulatory (mid-cycle transition)</option>
+            <option value="luteal" ${draft.cyclePhase === 'luteal' ? 'selected' : ''}>Luteal (late cycle — track personal symptoms)</option>
           </select>
-          <p class="text-[10px] text-muted">Apple Health import (export.xml / Shortcut link) is ready anytime inside Focus → Cycle and Workouts → Body.</p>`}
+          <p class="text-[10px] text-muted">Apple Health import (export.xml / Shortcut link) is ready anytime inside Wellness → Cycle and Workouts → Body.</p>`}
         </div>
       </div>`;
   } else {
@@ -3191,7 +3418,7 @@ function buildSmartCoachReply(text) {
   }
   if (/food|eat|fuel|protein|calor|meal|snack|hungry/.test(q)) {
     return {
-      text: `You have **${calLeft} kcal** and **${proLeft}g protein** left today. A quick low-dopamine option (like Greek yogurt + pecans or PB toast) keeps your ${escapeHtml(getGoalSpec().label)} target effortless.`,
+      text: `You have **${calLeft} kcal** and **${proLeft}g protein** left today. A quick low-friction, no-cook option (like Greek yogurt + pecans or PB toast) keeps your ${escapeHtml(getGoalSpec().label)} target effortless.`,
       action: { label: 'Open Fuel & Meals', nav: 'meals' }
     };
   }
@@ -3414,14 +3641,52 @@ function viewHome() {
         <button data-nudge-action="${nudge.action}" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-accent text-white shrink-0 self-start sm:self-center">${nudge.cta}</button>
       </section>
 
-      <!-- #5 Time Anchor & #7 Next Hard Stop -->
+      <!-- Compact Collapsible Goal Playbook (Best Ways to Hit Every Goal) -->
+      ${(() => {
+        const pb = computeGoalPlaybook();
+        return `<details class="card" id="home-goal-playbook">
+          <summary class="px-4 py-2.5 flex items-center justify-between gap-2 cursor-pointer list-none select-none">
+            <div class="flex items-center gap-2 min-w-0">
+              <i data-lucide="target" class="w-4 h-4 text-accent shrink-0"></i>
+              <span class="text-xs font-bold truncate">Goal Playbook</span>
+              <span class="text-[11px] text-muted truncate">· ${pb.length} active · best science-backed next moves</span>
+            </div>
+            <span class="text-[11px] font-semibold text-accent shrink-0">View ▾</span>
+          </summary>
+          <div class="px-4 pb-3.5 pt-2 border-t border-theme space-y-2.5">
+            <div class="space-y-2">
+              ${pb.map(p => `
+                <div class="p-2.5 rounded-xl surface-muted space-y-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-accent-soft text-accent shrink-0">${escapeHtml(p.badge)}</span>
+                      <span class="text-xs font-bold truncate">${escapeHtml(p.title)}</span>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      ${p.actionNav ? `<button type="button" data-goto="${p.actionNav}" class="text-[11px] font-semibold text-accent hover:underline">${escapeHtml(p.actionLabel)} →</button>` : ''}
+                      ${p.kind === 'custom' ? `<button type="button" data-goal-add-task="${escapeHtml(p.id)}" class="px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-accent text-white">+ Task</button><button type="button" data-del-goal="${escapeHtml(p.id)}" class="text-muted hover:text-terra-500" title="Remove goal"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>` : ''}
+                    </div>
+                  </div>
+                  <p class="text-[11px] text-muted leading-snug">${escapeHtml(p.bestWay)}</p>
+                </div>`).join('')}
+            </div>
+            <form id="add-user-goal-form" class="flex flex-wrap sm:flex-nowrap gap-1.5 pt-1 border-t border-theme">
+              <input id="ug-title" type="text" placeholder="Enter any goal (e.g. Run a 5K, Save $500, Read 20m/day)..." class="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-lg text-xs" required />
+              <input id="ug-target" type="text" placeholder="Target / deadline (opt.)" class="w-full sm:w-36 px-2.5 py-1.5 rounded-lg text-xs" />
+              <button type="submit" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-accent text-white shrink-0">+ Add Goal</button>
+            </form>
+          </div>
+        </details>`;
+      })()}
+
+      <!-- Consolidated Time Anchor & Next Hard Stop -->
       ${(hc.timeAnchor || hc.hardStop) ? `
-        <section class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <section class="card p-3.5 divide-y md:divide-y-0 md:divide-x divide-[var(--border)] grid grid-cols-1 ${hc.timeAnchor && hc.hardStop ? 'md:grid-cols-2' : ''} gap-3">
           ${hc.timeAnchor ? `
-            <div class="card px-4 py-3.5 flex items-center justify-between gap-3">
+            <div class="flex items-center justify-between gap-3">
               <div>
                 <div class="text-[10px] font-bold uppercase tracking-wider text-muted">Time Anchor · ${ta.block}</div>
-                <div class="text-lg font-bold tabular-nums leading-tight mt-0.5">${ta.timeStr} <span class="text-xs font-medium text-muted">(${ta.leftStr})</span></div>
+                <div class="text-base font-bold tabular-nums leading-tight mt-0.5">${ta.timeStr} <span class="text-xs font-medium text-muted">(${ta.leftStr})</span></div>
               </div>
               <div class="text-right shrink-0">
                 <div class="text-[10px] font-semibold text-muted uppercase">Leave By</div>
@@ -3430,22 +3695,21 @@ function viewHome() {
             </div>
           ` : ''}
           ${hc.hardStop ? `
-            <div class="card px-4 py-3.5 space-y-2">
+            <div class="${hc.timeAnchor ? 'pt-2.5 md:pt-0 md:pl-3' : ''} space-y-1.5">
               <div class="flex items-center justify-between gap-2">
                 <div class="min-w-0 flex-1">
-                  <div class="text-[10px] font-bold uppercase tracking-wider text-muted mb-0.5">Next Hard Stop</div>
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-muted">Next Hard Stop</div>
                   <input id="hs-title" type="text" value="${escapeHtml(state.hardStop.title)}" placeholder="e.g. Leave for class / shift / appointment" class="w-full text-sm font-semibold bg-transparent border-0 p-0 focus:ring-0 focus:shadow-none" aria-label="Next hard stop title" />
                 </div>
-                <div class="flex items-center gap-2 shrink-0">
+                <div class="flex items-center gap-1.5 shrink-0">
                   <input id="hs-time" type="time" value="${escapeHtml(state.hardStop.time)}" class="px-2 py-1 rounded-lg text-xs font-semibold" aria-label="Next hard stop time" />
                   <span id="hs-cd" class="text-[11px] font-bold px-2 py-1 rounded-full bg-warm-500/15 text-warm-600 dark:text-amber-300 whitespace-nowrap">${getHardStopCountdown()}</span>
                 </div>
               </div>
-              <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-theme text-[11px] text-muted">
-                <input id="hs-note" type="text" value="${escapeHtml(state.hardStop.note || '')}" placeholder="Location, prep note, or what to bring..." class="flex-1 min-w-[140px] text-[11px] bg-transparent border-0 p-0 focus:ring-0 focus:shadow-none" aria-label="Next hard stop note" />
-                <div class="flex items-center gap-1.5 shrink-0">
-                  <span>Wrap-up buffer:</span>
-                  <select id="hs-buffer" class="px-1.5 py-0.5 rounded-md text-[11px] font-semibold">
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-theme text-[11px] text-muted">
+                <input id="hs-note" type="text" value="${escapeHtml(state.hardStop.note || '')}" placeholder="Prep note or location..." class="flex-1 min-w-[120px] text-[11px] bg-transparent border-0 p-0 focus:ring-0 focus:shadow-none" aria-label="Next hard stop note" />
+                <div class="flex items-center gap-1 shrink-0">
+                  <select id="hs-buffer" class="px-1.5 py-0.5 rounded-md text-[11px] font-semibold" title="Wrap-up buffer">
                     ${[5, 10, 15, 20, 30].map(m => `<option value="${m}" ${(Number(state.hardStop.bufferMins) || 15) === m ? 'selected' : ''}>${m}m</option>`).join('')}
                   </select>
                   <span id="hs-wrap-time" class="font-semibold text-accent">${(() => {
@@ -3462,54 +3726,56 @@ function viewHome() {
         </section>
       ` : ''}
 
-      <!-- #8 Body Basics Check-In (auto-synced with Hydration, Meals & Meds!) -->
-      ${hc.bodyBasics ? `
-        <section class="card p-3.5 sm:p-4">
-          <div class="flex items-center justify-between mb-2">
-            <span class="text-[11px] font-bold text-muted uppercase tracking-wider">Body Basics <span class="font-normal">(auto-syncs with logs)</span></span>
-            <span class="text-xs font-semibold text-sage-600 dark:text-emerald-300">${bcDone}/5 checked</span>
-          </div>
-          <div class="grid grid-cols-3 sm:grid-cols-5 gap-2">
-            ${[['water', 'Water', 'droplets'], ['fed', 'Fed', 'utensils'], ['meds', 'Meds', 'pill'], ['moved', 'Moved', 'footprints'], ['rested', 'Rested', 'moon']].map(([k, lbl, ic]) => `
-              <button data-body-check="${k}" class="py-2 px-2 rounded-xl text-xs font-semibold border flex items-center justify-center gap-1.5 transition ${bc[k] ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted hover:opacity-85'}">
-                <i data-lucide="${ic}" class="w-3.5 h-3.5"></i><span>${lbl}</span>
+      <!-- Consolidated Daily Foundations (Body Basics + Pinned Anchor Habit) -->
+      ${(hc.bodyBasics || hc.anchor) ? `
+        <section class="card p-3.5 space-y-2.5">
+          ${hc.bodyBasics ? `
+            <div>
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="text-[10px] font-bold text-muted uppercase tracking-wider">Body Basics <span class="font-normal normal-case">(auto-syncs)</span></span>
+                <span class="text-[11px] font-semibold text-sage-600 dark:text-emerald-300">${bcDone}/5</span>
+              </div>
+              <div class="grid grid-cols-5 gap-1.5">
+                ${[['water', 'Water', 'droplets'], ['fed', 'Fed', 'utensils'], ['meds', 'Meds', 'pill'], ['moved', 'Moved', 'footprints'], ['rested', 'Rested', 'moon']].map(([k, lbl, ic]) => `
+                  <button data-body-check="${k}" class="py-1.5 px-1 rounded-lg text-[11px] font-semibold border flex items-center justify-center gap-1 transition ${bc[k] ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted hover:opacity-85'}">
+                    <i data-lucide="${ic}" class="w-3 h-3 shrink-0"></i><span class="truncate">${lbl}</span>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+          ${hc.anchor ? `
+            <div class="${hc.bodyBasics ? 'pt-2.5 border-t border-theme' : ''} flex items-center gap-2.5">
+              <button id="anchor-done-btn" class="w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 transition ${state.anchorHabit.done ? 'bg-sage-500 border-sage-500 text-white' : 'border-calm-500/50 hover:bg-calm-500/10'}" aria-label="Toggle anchor habit">
+                ${state.anchorHabit.done ? '<i data-lucide="check" class="w-3.5 h-3.5"></i>' : ''}
               </button>
-            `).join('')}
-          </div>
+              <div class="flex-1 min-w-0">
+                <div class="text-[10px] font-bold uppercase tracking-wider text-muted">Daily Anchor Habit <span class="font-normal normal-case">(pinned · tap to edit)</span></div>
+                <input id="anchor-text" type="text" value="${escapeHtml(state.anchorHabit.text)}" class="w-full text-sm font-medium bg-transparent border-0 p-0 focus:ring-0 focus:shadow-none ${state.anchorHabit.done ? 'line-through text-muted' : ''}" aria-label="Anchor habit text" />
+              </div>
+            </div>
+          ` : ''}
         </section>
       ` : ''}
 
-      <!-- #10 Pinned Anchor Habit -->
-      ${hc.anchor ? `
-        <section class="card px-4 py-3 flex items-center gap-3">
-          <button id="anchor-done-btn" class="w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 transition ${state.anchorHabit.done ? 'bg-sage-500 border-sage-500 text-white' : 'border-calm-500/50 hover:bg-calm-500/10'}" aria-label="Toggle anchor habit">
-            ${state.anchorHabit.done ? '<i data-lucide="check" class="w-3.5 h-3.5"></i>' : ''}
-          </button>
-          <div class="flex-1 min-w-0">
-            <div class="text-[10px] font-bold uppercase tracking-wider text-muted">Daily Anchor Habit <span class="font-normal normal-case">(pinned daily · tap text to edit)</span></div>
-            <input id="anchor-text" type="text" value="${escapeHtml(state.anchorHabit.text)}" class="w-full text-sm font-medium bg-transparent border-0 p-0 focus:ring-0 focus:shadow-none ${state.anchorHabit.done ? 'line-through text-muted' : ''}" aria-label="Anchor habit text" />
-          </div>
-        </section>
-      ` : ''}
-
-      <!-- Quick Launchers -->
+      <!-- Compact Single-Card Quick Launchers -->
       ${hc.launchers ? `
-        <section class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <button data-quick="pick" class="card p-3.5 text-left hover:opacity-95 transition flex items-center gap-3">
-            <div class="w-9 h-9 rounded-xl bg-calm-500/15 text-calm-600 dark:text-sky-300 flex items-center justify-center shrink-0"><i data-lucide="shuffle" class="w-4 h-4"></i></div>
-            <div class="min-w-0"><div class="text-sm font-semibold truncate">Pick For Me</div><div class="text-[11px] text-muted truncate">End freeze</div></div>
+        <section class="card p-2 grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          <button data-quick="pick" class="px-2.5 py-2 rounded-xl surface-muted hover:opacity-90 transition flex items-center gap-2 text-left">
+            <i data-lucide="shuffle" class="w-3.5 h-3.5 text-calm-600 dark:text-sky-300 shrink-0"></i>
+            <span class="text-xs font-semibold truncate">Pick For Me</span>
           </button>
-          <button data-quick="stuck" class="card p-3.5 text-left hover:opacity-95 transition flex items-center gap-3">
-            <div class="w-9 h-9 rounded-xl bg-warm-500/15 text-warm-600 dark:text-amber-300 flex items-center justify-center shrink-0"><i data-lucide="life-buoy" class="w-4 h-4"></i></div>
-            <div class="min-w-0"><div class="text-sm font-semibold truncate">I'm Stuck</div><div class="text-[11px] text-muted truncate">Shrink wall</div></div>
+          <button data-quick="stuck" class="px-2.5 py-2 rounded-xl surface-muted hover:opacity-90 transition flex items-center gap-2 text-left">
+            <i data-lucide="life-buoy" class="w-3.5 h-3.5 text-warm-600 dark:text-amber-300 shrink-0"></i>
+            <span class="text-xs font-semibold truncate">I'm Stuck</span>
           </button>
-          <button data-quick="dump" class="card p-3.5 text-left hover:opacity-95 transition flex items-center gap-3">
-            <div class="w-9 h-9 rounded-xl bg-plum-500/15 text-plum-600 dark:text-purple-300 flex items-center justify-center shrink-0"><i data-lucide="inbox" class="w-4 h-4"></i></div>
-            <div class="min-w-0"><div class="text-sm font-semibold truncate">Brain Dump</div><div class="text-[11px] text-muted truncate">Capture fast</div></div>
+          <button data-quick="dump" class="px-2.5 py-2 rounded-xl surface-muted hover:opacity-90 transition flex items-center gap-2 text-left">
+            <i data-lucide="inbox" class="w-3.5 h-3.5 text-plum-600 dark:text-purple-300 shrink-0"></i>
+            <span class="text-xs font-semibold truncate">Brain Dump</span>
           </button>
-          <button data-quick="reset" class="card p-3.5 text-left hover:opacity-95 transition flex items-center gap-3">
-            <div class="w-9 h-9 rounded-xl bg-sage-500/15 text-sage-600 dark:text-emerald-300 flex items-center justify-center shrink-0"><i data-lucide="wind" class="w-4 h-4"></i></div>
-            <div class="min-w-0"><div class="text-sm font-semibold truncate">Sensory Reset</div><div class="text-[11px] text-muted truncate">Breathe</div></div>
+          <button data-quick="reset" class="px-2.5 py-2 rounded-xl surface-muted hover:opacity-90 transition flex items-center gap-2 text-left">
+            <i data-lucide="wind" class="w-3.5 h-3.5 text-sage-600 dark:text-emerald-300 shrink-0"></i>
+            <span class="text-xs font-semibold truncate">Sensory Reset</span>
           </button>
         </section>
       ` : ''}
@@ -3546,29 +3812,31 @@ function viewHome() {
             </div>`}
         </section>
 
-        <section class="space-y-4">
-          ${hc.hydration ? `
-            <div class="card p-4 sm:p-5">
-              <div class="flex items-center justify-between mb-2">
-                <div class="flex items-center gap-2"><i data-lucide="droplets" class="w-4 h-4 text-calm-500"></i><h3 class="text-sm font-bold">Hydration</h3></div>
-                <span class="text-xs font-semibold text-muted">${state.hydration}/${waterGoal} cups</span>
+        ${(hc.hydration || hc.glance) ? `
+          <section class="card p-4 space-y-3 self-start">
+            ${hc.hydration ? `
+              <div>
+                <div class="flex items-center justify-between mb-1.5">
+                  <div class="flex items-center gap-1.5"><i data-lucide="droplets" class="w-3.5 h-3.5 text-calm-500"></i><h3 class="text-xs font-bold uppercase tracking-wider text-muted">Hydration</h3></div>
+                  <span class="text-xs font-semibold tabular-nums">${state.hydration}/${waterGoal} cups</span>
+                </div>
+                <div class="progress-bar-track h-2 mb-2"><div class="h-full bg-accent rounded-full transition-all" style="width:${waterPct}%"></div></div>
+                <div class="flex gap-1.5">
+                  <button id="home-w-minus" class="flex-1 py-1 rounded-lg text-xs font-semibold surface-muted">−1</button>
+                  <button id="home-w-plus" class="flex-[2] py-1 rounded-lg text-xs font-semibold bg-accent text-white">+1 Cup</button>
+                </div>
               </div>
-              <div class="progress-bar-track h-2.5 mb-3"><div class="h-full bg-accent rounded-full transition-all" style="width:${waterPct}%"></div></div>
-              <div class="flex gap-2">
-                <button id="home-w-minus" class="flex-1 py-1.5 rounded-xl text-xs font-semibold surface-muted">−1</button>
-                <button id="home-w-plus" class="flex-[2] py-1.5 rounded-xl text-xs font-semibold bg-accent text-white">+1 Cup</button>
+            ` : ''}
+            ${hc.glance ? `
+              <div class="${hc.hydration ? 'pt-3 border-t border-theme' : ''} space-y-2">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-muted">Today at a Glance</h3>
+                <button data-goto="workout" class="w-full flex items-center justify-between text-xs hover:opacity-80"><span class="flex items-center gap-1.5 text-muted"><i data-lucide="dumbbell" class="w-3.5 h-3.5 text-sage-500"></i>Workout</span><span class="font-semibold">${wkDone}/${state.currentWorkout.length} done</span></button>
+                <button data-goto="meals" class="w-full flex items-center justify-between text-xs hover:opacity-80"><span class="flex items-center gap-1.5 text-muted"><i data-lucide="utensils" class="w-3.5 h-3.5 text-warm-500"></i>Fuel</span><span class="font-semibold">${mealTotals.protein}g protein</span></button>
+                <button data-goto="school" class="w-full flex items-center justify-between text-xs hover:opacity-80"><span class="flex items-center gap-1.5 text-muted"><i data-lucide="graduation-cap" class="w-3.5 h-3.5 text-plum-500"></i>School</span><span class="font-semibold">${spread[0].mins} min</span></button>
               </div>
-            </div>
-          ` : ''}
-          ${hc.glance ? `
-            <div class="card p-4 sm:p-5 space-y-2.5">
-              <h3 class="text-sm font-bold">Today at a Glance</h3>
-              <button data-goto="workout" class="w-full flex items-center justify-between text-sm hover:opacity-80"><span class="flex items-center gap-2 text-muted"><i data-lucide="dumbbell" class="w-4 h-4 text-sage-500"></i>Workout</span><span class="font-semibold">${wkDone}/${state.currentWorkout.length} done</span></button>
-              <button data-goto="meals" class="w-full flex items-center justify-between text-sm hover:opacity-80"><span class="flex items-center gap-2 text-muted"><i data-lucide="utensils" class="w-4 h-4 text-warm-500"></i>Fuel</span><span class="font-semibold">${mealTotals.protein}g protein</span></button>
-              <button data-goto="school" class="w-full flex items-center justify-between text-sm hover:opacity-80"><span class="flex items-center gap-2 text-muted"><i data-lucide="graduation-cap" class="w-4 h-4 text-plum-500"></i>School</span><span class="font-semibold">${spread[0].mins} min</span></button>
-            </div>
-          ` : ''}
-        </section>
+            ` : ''}
+          </section>
+        ` : ''}
       </div>
 
       <!-- #9 End-of-Day "Good Enough" Wrap -->
@@ -3605,6 +3873,34 @@ function bindHome() {
     bindToday();
     return;
   }
+  document.getElementById('add-user-goal-form')?.addEventListener('submit', e => {
+    e.preventDefault();
+    const titleEl = document.getElementById('ug-title');
+    const targetEl = document.getElementById('ug-target');
+    const title = (titleEl?.value || '').trim();
+    if (!title) return;
+    if (!Array.isArray(state.userGoals)) state.userGoals = [];
+    state.userGoals.unshift({ id: uid(), title, target: (targetEl?.value || '').trim(), createdAt: todayIso() });
+    saveState(); render();
+    const det = document.getElementById('home-goal-playbook');
+    if (det) det.open = true;
+    showToast('Goal added with science-backed action plan!');
+  });
+  document.querySelectorAll('[data-del-goal]').forEach(b => b.addEventListener('click', () => {
+    state.userGoals = (state.userGoals || []).filter(g => g.id !== b.dataset.delGoal);
+    saveState(); render();
+    const det = document.getElementById('home-goal-playbook');
+    if (det) det.open = true;
+    showToast('Goal removed.');
+  }));
+  document.querySelectorAll('[data-goal-add-task]').forEach(b => b.addEventListener('click', () => {
+    const g = (state.userGoals || []).find(x => x.id === b.dataset.goalAddTask);
+    if (!g) return;
+    const strat = buildCustomGoalStrategy(g);
+    state.tasks.unshift({ id: uid(), title: strat.taskText, priority: 'medium', minutes: 15, energy: 1, done: false, steps: [] });
+    saveState(); render();
+    showToast('Starter step added to Today Tasks!');
+  }));
   document.getElementById('toggle-home-customize')?.addEventListener('click', () => {
     state.homeCustomizeOpen = !state.homeCustomizeOpen; saveState(); render();
   });
@@ -4345,17 +4641,17 @@ function viewMeals() {
       : 'Steady fueling cue: include protein and fiber with meals to keep focus even.');
 
   return `
-    <div class="space-y-5">
-      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div><h2 class="text-2xl font-bold tracking-tight">Fuel &amp; Meals</h2><p class="text-sm text-muted">Flexible daily diary, macros, low-dopamine options &amp; smart groceries — no food bans.</p></div>
+    <div class="space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+        <div><h2 class="text-2xl font-bold tracking-tight">Fuel &amp; Meals</h2><p class="text-xs text-muted">Goal-synced macros, no-cook options, scanner &amp; smart groceries.</p></div>
         ${subTabs([['diary', 'Diary'], ['recipes', 'Recipes'], ['groceries', 'Groceries'], ['prefs', 'Goals & Notes']], sub, 'data-meals-sub')}
       </div>
 
-      <!-- #1 Goal-synced Macros (Cal, Protein, Carbs, Fat, Fiber) -->
-      <section class="card p-5 space-y-4">
+      <!-- Consolidated Macro Summary + 7-Day Consistency Card -->
+      <section class="card p-4 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span class="px-2.5 py-0.5 rounded-full font-semibold ${targets.auto ? 'bg-sage-500/15 text-sage-700 dark:text-emerald-300' : 'surface-muted text-muted'}">
-            ${targets.auto ? `Synced to Body Goal: ${escapeHtml(targets.goalLabel)}${targets.weightLb ? ` · ${targets.weightLb} lb` : ''}${targets.targetWeightLb ? ` → Goal ${targets.targetWeightLb} lb` : ''}` : 'Custom manual targets'}
+            ${targets.auto ? `${escapeHtml(targets.goalLabel)}${targets.weightLb ? ` · ${targets.weightLb} lb` : ''}${targets.targetWeightLb ? ` → ${targets.targetWeightLb} lb` : ''}` : 'Custom targets'}
           </span>
           <button type="button" data-meals-sub="prefs" class="text-accent font-semibold hover:underline">Adjust goal →</button>
         </div>
@@ -4371,7 +4667,7 @@ function viewMeals() {
           const barHtml = (k, big) => {
             const m = meta[k];
             const p = Math.min(100, Math.round((m.cur / Math.max(1, m.tgt)) * 100));
-            return `<div><div class="flex justify-between ${big ? 'text-xs' : 'text-[11px]'} font-semibold mb-1"><span class="text-muted">${m.label}</span><span>${m.cur}${m.unit === 'g' ? 'g' : ''} / ${m.tgt}${m.unit}</span></div><div class="progress-bar-track ${big ? 'h-2.5' : 'h-1.5'}"><div class="h-full ${m.bar} rounded-full transition-all" style="width:${p}%"></div></div></div>`;
+            return `<div><div class="flex justify-between ${big ? 'text-xs' : 'text-[11px]'} font-semibold mb-1"><span class="text-muted">${m.label}</span><span class="tabular-nums">${m.cur}${m.unit === 'g' ? 'g' : ''} / ${m.tgt}${m.unit}</span></div><div class="progress-bar-track ${big ? 'h-2' : 'h-1.5'}"><div class="h-full ${m.bar} rounded-full transition-all" style="width:${p}%"></div></div></div>`;
           };
           const remParts = mProf.all.map(k => {
             const m = meta[k];
@@ -4380,26 +4676,21 @@ function viewMeals() {
           }).filter(Boolean);
           const secCols = mProf.secondary.length === 1 ? 'grid-cols-1' : mProf.secondary.length === 2 ? 'grid-cols-2' : 'grid-cols-3';
           return `
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               ${mProf.primary.map(k => barHtml(k, true)).join('')}
             </div>
-            ${mProf.secondary.length ? `<div class="grid ${secCols} gap-3 pt-1">${mProf.secondary.map(k => barHtml(k, false)).join('')}</div>` : ''}
-            <p class="text-[11px] text-muted">${escapeHtml(mProf.why)}</p>
-            <div class="pt-3 border-t border-theme flex flex-wrap items-center justify-between gap-2 text-xs">
+            ${mProf.secondary.length ? `<div class="grid ${secCols} gap-2.5">${mProf.secondary.map(k => barHtml(k, false)).join('')}</div>` : ''}
+            <div class="pt-2.5 border-t border-theme flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div class="${needsFuelNudge && mProf.all.includes('cal') ? 'text-terra-600 dark:text-amber-300 font-semibold' : 'text-muted'}">
-                ${needsFuelNudge && mProf.all.includes('cal') ? 'Gentle nudge: it\'s past 2 PM and you\'re under 30% — grab a quick safe meal?' : (!remParts.length ? 'Daily goal macros hit — great consistency!' : `Remaining today: ${remParts.join(' · ')}`)}
+                ${needsFuelNudge && mProf.all.includes('cal') ? 'Past 2 PM & under 30% — grab a quick no-cook bite?' : (!remParts.length ? 'Daily goal macros hit!' : `Left: ${remParts.join(' · ')}`)}
               </div>
-              <span class="text-[11px] px-2.5 py-0.5 rounded-full bg-accent-soft text-accent font-medium">${escapeHtml(workoutFuelTip)}</span>
-            </div>`;
+              <div class="flex items-center gap-1.5" title="7-Day Fuel Consistency (days ≥80% target)">
+                <span class="text-[10px] text-muted font-semibold">7d:</span>
+                ${(state.mealConsistency || []).map(d => `<span title="${d.day}: ${d.pct}%" class="w-4 h-4 rounded-full inline-flex items-center justify-center text-[9px] font-bold ${d.hit ? 'bg-sage-500 text-white' : 'surface-muted text-muted'}">${d.hit ? '✓' : d.day[0]}</span>`).join('')}
+              </div>
+            </div>
+            <p class="text-[11px] text-muted leading-snug"><strong class="text-slate-700 dark:text-slate-200">Best next move:</strong> ${escapeHtml(getFuelGapStrategy())}</p>`;
         })()}
-      </section>
-
-      <!-- #10 Weekly Consistency Strip -->
-      <section class="card px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div class="text-xs"><strong class="text-slate-700 dark:text-slate-200">7-Day Fuel Consistency</strong> <span class="text-muted">(days ≥80% of target)</span></div>
-        <div class="flex items-center gap-2">
-          ${(state.mealConsistency || []).map(d => `<div class="flex flex-col items-center gap-1" title="${d.day}: ${d.pct}%"><span class="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${d.hit ? 'bg-sage-500 text-white' : 'surface-muted text-muted'}">${d.hit ? '✓' : '·'}</span><span class="text-[10px] text-muted">${d.day}</span></div>`).join('')}
-        </div>
       </section>
 
       ${sub === 'diary' ? renderMealsDiary() : sub === 'recipes' ? renderMealsRecipes() : sub === 'groceries' ? renderMealsGroceries() : renderMealsPrefs()}
@@ -4407,78 +4698,470 @@ function viewMeals() {
     </div>`;
 }
 
+/* ---------------- FAST FOOD PICKER & RESTAURANT MENU IMPORTER (FDA 21 CFR 101.11) ---------------- */
+const FAST_FOOD_MENUS = [
+  // Chipotle (official published nutrition)
+  { id: 'ff-ch-1', chain: 'Chipotle', name: 'Chicken Burrito Bowl (rice, black beans, salsa, cheese)', cal: 710, protein: 50, carbs: 72, fat: 24, fiber: 11 },
+  { id: 'ff-ch-2', chain: 'Chipotle', name: 'Double Chicken High-Protein Bowl (lettuce, black beans, fajita, salsa)', cal: 570, protein: 72, carbs: 36, fat: 15, fiber: 9 },
+  { id: 'ff-ch-3', chain: 'Chipotle', name: 'Steak Burrito Bowl (brown rice, pinto beans, pico, lettuce)', cal: 620, protein: 41, carbs: 68, fat: 19, fiber: 11 },
+  { id: 'ff-ch-4', chain: 'Chipotle', name: 'Chicken Quesadilla (w/ fajita veg & salsa)', cal: 740, protein: 48, carbs: 56, fat: 35, fiber: 5 },
+  { id: 'ff-ch-5', chain: 'Chipotle', name: 'High-Protein Salad (double chicken, fajita, tomatillo salsa)', cal: 460, protein: 66, carbs: 16, fat: 14, fiber: 4 },
+  // Chick-fil-A
+  { id: 'ff-cfa-1', chain: 'Chick-fil-A', name: 'Grilled Nuggets (12-count)', cal: 200, protein: 38, carbs: 2, fat: 4.5, fiber: 0 },
+  { id: 'ff-cfa-2', chain: 'Chick-fil-A', name: 'Grilled Chicken Sandwich', cal: 390, protein: 28, carbs: 44, fat: 12, fiber: 3 },
+  { id: 'ff-cfa-3', chain: 'Chick-fil-A', name: 'Chick-fil-A Chicken Sandwich', cal: 440, protein: 29, carbs: 41, fat: 17, fiber: 1 },
+  { id: 'ff-cfa-4', chain: 'Chick-fil-A', name: 'Spicy Chicken Sandwich', cal: 450, protein: 28, carbs: 45, fat: 19, fiber: 2 },
+  { id: 'ff-cfa-5', chain: 'Chick-fil-A', name: 'Grilled Chicken Cool Wrap (no dressing)', cal: 350, protein: 43, carbs: 32, fat: 13, fiber: 14 },
+  { id: 'ff-cfa-6', chain: 'Chick-fil-A', name: 'Cobb Salad w/ Grilled Nuggets (no dressing)', cal: 390, protein: 40, carbs: 20, fat: 18, fiber: 5 },
+  // McDonald's
+  { id: 'ff-mc-1', chain: "McDonald's", name: 'Egg McMuffin', cal: 310, protein: 17, carbs: 30, fat: 13, fiber: 2 },
+  { id: 'ff-mc-2', chain: "McDonald's", name: 'Sausage McMuffin w/ Egg', cal: 480, protein: 20, carbs: 30, fat: 31, fiber: 2 },
+  { id: 'ff-mc-3', chain: "McDonald's", name: 'McDouble', cal: 400, protein: 22, carbs: 33, fat: 20, fiber: 2 },
+  { id: 'ff-mc-4', chain: "McDonald's", name: '10-Piece Chicken McNuggets', cal: 410, protein: 23, carbs: 25, fat: 24, fiber: 2 },
+  { id: 'ff-mc-5', chain: "McDonald's", name: 'Quarter Pounder w/ Cheese', cal: 520, protein: 30, carbs: 42, fat: 26, fiber: 2 },
+  // Wendy's
+  { id: 'ff-wn-1', chain: "Wendy's", name: 'Grilled Chicken Ranch Wrap', cal: 420, protein: 27, carbs: 42, fat: 16, fiber: 3 },
+  { id: 'ff-wn-2', chain: "Wendy's", name: 'Large Chili', cal: 340, protein: 22, carbs: 31, fat: 15, fiber: 7 },
+  { id: 'ff-wn-3', chain: "Wendy's", name: 'Parmesan Caesar Chicken Salad (no dressing)', cal: 320, protein: 38, carbs: 14, fat: 13, fiber: 4 },
+  { id: 'ff-wn-4', chain: "Wendy's", name: "Dave's Single", cal: 590, protein: 30, carbs: 39, fat: 35, fiber: 2 },
+  { id: 'ff-wn-5', chain: "Wendy's", name: 'Jr. Bacon Cheeseburger', cal: 370, protein: 19, carbs: 25, fat: 22, fiber: 1 },
+  // Taco Bell
+  { id: 'ff-tb-1', chain: 'Taco Bell', name: 'Cantina Chicken Bowl', cal: 490, protein: 25, carbs: 44, fat: 24, fiber: 11 },
+  { id: 'ff-tb-2', chain: 'Taco Bell', name: 'Cantina Chicken Soft Taco (2)', cal: 560, protein: 32, carbs: 48, fat: 26, fiber: 6 },
+  { id: 'ff-tb-3', chain: 'Taco Bell', name: 'Steak Soft Taco (2, Fresco style)', cal: 320, protein: 22, carbs: 34, fat: 10, fiber: 4 },
+  { id: 'ff-tb-4', chain: 'Taco Bell', name: 'Bean Burrito', cal: 360, protein: 14, carbs: 55, fat: 9, fiber: 9 },
+  { id: 'ff-tb-5', chain: 'Taco Bell', name: 'Chicken Enchilada Burrito', cal: 380, protein: 18, carbs: 46, fat: 13, fiber: 4 },
+  // Subway
+  { id: 'ff-sb-1', chain: 'Subway', name: '6" Oven-Roasted Turkey Sub (wheat, veggies)', cal: 270, protein: 18, carbs: 41, fat: 3.5, fiber: 5 },
+  { id: 'ff-sb-2', chain: 'Subway', name: '6" Rotisserie-Style Chicken Sub (wheat)', cal: 310, protein: 24, carbs: 40, fat: 6, fiber: 5 },
+  { id: 'ff-sb-3', chain: 'Subway', name: 'Footlong Rotisserie-Style Chicken Sub', cal: 620, protein: 48, carbs: 80, fat: 12, fiber: 10 },
+  { id: 'ff-sb-4', chain: 'Subway', name: 'Rotisserie-Style Chicken Protein Bowl', cal: 220, protein: 32, carbs: 10, fat: 6, fiber: 4 },
+  { id: 'ff-sb-5', chain: 'Subway', name: '6" Steak & Cheese Sub', cal: 360, protein: 25, carbs: 42, fat: 10, fiber: 5 },
+  // Panda Express
+  { id: 'ff-pe-1', chain: 'Panda Express', name: 'Grilled Teriyaki Chicken + Super Greens', cal: 365, protein: 39, carbs: 24, fat: 13, fiber: 5 },
+  { id: 'ff-pe-2', chain: 'Panda Express', name: 'Broccoli Beef + Steamed White Rice', cal: 670, protein: 19, carbs: 100, fat: 7, fiber: 2 },
+  { id: 'ff-pe-3', chain: 'Panda Express', name: 'Kung Pao Chicken + Super Greens', cal: 410, protein: 23, carbs: 25, fat: 24, fiber: 6 },
+  { id: 'ff-pe-4', chain: 'Panda Express', name: 'Double Grilled Teriyaki Chicken + Steamed Rice', cal: 1070, protein: 72, carbs: 118, fat: 20, fiber: 1 },
+  // Panera Bread
+  { id: 'ff-pn-1', chain: 'Panera Bread', name: 'Green Goddess Cobb Salad w/ Chicken (Full)', cal: 490, protein: 40, carbs: 24, fat: 27, fiber: 7 },
+  { id: 'ff-pn-2', chain: 'Panera Bread', name: 'Turkey Chili (Bowl)', cal: 300, protein: 21, carbs: 32, fat: 10, fiber: 9 },
+  { id: 'ff-pn-3', chain: 'Panera Bread', name: 'Smoked Turkey Breast Sandwich (Half)', cal: 280, protein: 19, carbs: 32, fat: 8, fiber: 2 },
+  { id: 'ff-pn-4', chain: 'Panera Bread', name: 'Fuji Apple Chicken Salad (Full)', cal: 560, protein: 32, carbs: 41, fat: 31, fiber: 6 },
+  // Starbucks
+  { id: 'ff-st-1', chain: 'Starbucks', name: 'Spinach, Feta & Egg White Wrap', cal: 290, protein: 20, carbs: 34, fat: 8, fiber: 3 },
+  { id: 'ff-st-2', chain: 'Starbucks', name: 'Turkey Bacon, Cheddar & Egg White Sandwich', cal: 230, protein: 17, carbs: 28, fat: 5, fiber: 2 },
+  { id: 'ff-st-3', chain: 'Starbucks', name: 'Bacon & Gruyere Sous Vide Egg Bites', cal: 300, protein: 19, carbs: 9, fat: 20, fiber: 0 },
+  { id: 'ff-st-4', chain: 'Starbucks', name: 'Egg White & Roasted Red Pepper Egg Bites', cal: 170, protein: 12, carbs: 11, fat: 8, fiber: 0 },
+  { id: 'ff-st-5', chain: 'Starbucks', name: 'Eggs & Cheddar Protein Box', cal: 460, protein: 22, carbs: 40, fat: 24, fiber: 5 },
+  // Cava
+  { id: 'ff-cv-1', chain: 'Cava', name: 'Harissa Avocado Bowl (Chicken)', cal: 730, protein: 42, carbs: 64, fat: 34, fiber: 11 },
+  { id: 'ff-cv-2', chain: 'Cava', name: 'Greens + Grains Grilled Chicken Bowl', cal: 590, protein: 44, carbs: 52, fat: 22, fiber: 9 },
+  { id: 'ff-cv-3', chain: 'Cava', name: 'Grilled Steak + Feta Pita', cal: 690, protein: 41, carbs: 66, fat: 28, fiber: 6 }
+];
+
+function getAllRestaurantItems() {
+  const custom = Array.isArray(state.customMenus) ? state.customMenus.map(x => ({ ...x, isCustom: true })) : [];
+  return [...custom, ...FAST_FOOD_MENUS.map(x => ({ ...x, isCustom: false }))];
+}
+
+function defaultMealCatByHour() {
+  const h = new Date().getHours();
+  if (h < 11) return 'Breakfast';
+  if (h < 16) return 'Lunch';
+  if (h < 21) return 'Dinner';
+  return 'Snacks';
+}
+
+function parseRestaurantMenuText(rawText, defaultChain = 'My Restaurant') {
+  const chainName = String(defaultChain || 'My Restaurant').trim() || 'My Restaurant';
+  const lines = String(rawText || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const parsed = [];
+  for (const line of lines) {
+    // Skip CSV header rows
+    if (/^(item|name|menu|food|product)\b.*(cal|kcal|protein)/i.test(line)) continue;
+
+    // 1. Pipe / tab / CSV delimited: Name | 450 | 32 | 40 | 14  OR  Name | 450 cal | 32g P | 40g C | 14g F
+    const parts = line.includes('|') ? line.split('|').map(s => s.trim())
+      : line.includes('\t') ? line.split('\t').map(s => s.trim())
+      : (line.split(',').length >= 3 && /\d/.test(line.split(',')[1])) ? line.split(',').map(s => s.trim())
+      : null;
+
+    if (parts && parts.length >= 2) {
+      const name = parts[0].replace(/^[-•*\d.)\s]+/, '').trim();
+      const rest = parts.slice(1).join(' ');
+      const calM = rest.match(/(\d+(?:\.\d+)?)\s*(?:k?cal|calories?)?/i);
+      const proM = rest.match(/(\d+(?:\.\d+)?)\s*g?\s*(?:p\b|pro(?:tein)?)/i);
+      const carbM = rest.match(/(\d+(?:\.\d+)?)\s*g?\s*(?:c\b|carb(?:s|ohydrates?)?)/i);
+      const fatM = rest.match(/(\d+(?:\.\d+)?)\s*g?\s*(?:f\b|fat)/i);
+      const fibM = rest.match(/(\d+(?:\.\d+)?)\s*g?\s*(?:fib(?:er)?)/i);
+
+      const nums = parts.slice(1).map(p => { const m = p.match(/(\d+(?:\.\d+)?)/); return m ? Number(m[1]) : NaN; });
+      const cal = Math.round(proM || carbM || fatM ? (calM ? Number(calM[1]) : 0) : (Number.isFinite(nums[0]) ? nums[0] : 0));
+      const protein = Math.round(proM ? Number(proM[1]) : (Number.isFinite(nums[1]) ? nums[1] : 0));
+      const carbs = Math.round(carbM ? Number(carbM[1]) : (Number.isFinite(nums[2]) ? nums[2] : 0));
+      const fat = Math.round(fatM ? Number(fatM[1]) : (Number.isFinite(nums[3]) ? nums[3] : 0));
+      const fiber = Math.round(fibM ? Number(fibM[1]) : (Number.isFinite(nums[4]) ? nums[4] : 0));
+
+      if (name && cal > 0) {
+        parsed.push({ id: 'cm-' + Date.now() + '-' + parsed.length, chain: chainName, name, cal, protein, carbs, fat, fiber });
+        continue;
+      }
+    }
+
+    // 2. Free-text line: "Spicy Chicken Sandwich 450 kcal 28g protein 45g carbs 19g fat"
+    const calM = line.match(/(\d{2,4})\s*(?:k?cal|calories?)\b/i);
+    if (calM) {
+      const cal = Math.round(Number(calM[1]));
+      const proM = line.match(/(\d+(?:\.\d+)?)\s*g?\s*(?:p\b|pro(?:tein)?)/i);
+      const carbM = line.match(/(\d+(?:\.\d+)?)\s*g?\s*(?:c\b|carb(?:s|ohydrates?)?)/i);
+      const fatM = line.match(/(\d+(?:\.\d+)?)\s*g?\s*(?:f\b|fat)/i);
+      const fibM = line.match(/(\d+(?:\.\d+)?)\s*g?\s*(?:fib(?:er)?)/i);
+      let name = line.slice(0, calM.index).replace(/[-–—:|•*\s]+$/, '').replace(/^[-•*\s]+/, '').trim();
+      if (!name) name = line.replace(calM[0], '').trim().slice(0, 60);
+      if (name && cal > 0) {
+        parsed.push({
+          id: 'cm-' + Date.now() + '-' + parsed.length,
+          chain: chainName,
+          name,
+          cal,
+          protein: proM ? Math.round(Number(proM[1])) : 0,
+          carbs: carbM ? Math.round(Number(carbM[1])) : 0,
+          fat: fatM ? Math.round(Number(fatM[1])) : 0,
+          fiber: fibM ? Math.round(Number(fibM[1])) : 0
+        });
+      }
+    }
+  }
+  return parsed;
+}
+
+function openImportMenuModal() {
+  openDetailModal('Import Restaurant Menu', `
+    <div class="space-y-3">
+      <p class="text-xs text-muted leading-snug">Paste nutrition lines copied from any restaurant PDF/website or upload a <strong>.csv / .txt</strong> file. Saved locally for 1-tap logging.</p>
+      <div class="space-y-2">
+        <div>
+          <label class="block text-[11px] font-semibold text-muted mb-1">Restaurant Name</label>
+          <input id="im-chain-name" type="text" placeholder="e.g. Sweetgreen, Jersey Mike's, Local Spot..." class="w-full px-3 py-1.5 rounded-xl text-xs" />
+        </div>
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-[11px] font-semibold text-muted">Paste Menu Items &amp; Macros</label>
+            <label class="text-[11px] font-semibold text-accent cursor-pointer hover:underline">Upload .csv / .txt<input id="im-file-input" type="file" accept=".csv,.txt,text/csv,text/plain" class="hidden" /></label>
+          </div>
+          <textarea id="im-raw-text" rows="5" placeholder="Examples (one per line):&#10;Harvest Bowl | 705 cal | 45g P | 58g C | 33g F&#10;Turkey Club, 520, 34, 48, 20&#10;Grilled Chicken Salad 380 kcal 36g protein 18g carbs 14g fat" class="w-full p-2.5 rounded-xl text-xs font-mono"></textarea>
+        </div>
+        <div id="im-preview" class="text-[11px] text-muted"></div>
+        <div class="flex justify-end gap-2 pt-1">
+          <button type="button" id="im-cancel" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold surface-muted">Cancel</button>
+          <button type="button" id="im-save" class="px-4 py-1.5 rounded-xl text-xs font-semibold bg-accent text-white">Import Items</button>
+        </div>
+      </div>
+    </div>
+  `);
+
+  const chainEl = document.getElementById('im-chain-name');
+  const textEl = document.getElementById('im-raw-text');
+  const prevEl = document.getElementById('im-preview');
+
+  const updatePreview = () => {
+    const items = parseRestaurantMenuText(textEl?.value || '', chainEl?.value || 'My Restaurant');
+    if (prevEl) {
+      prevEl.innerHTML = items.length
+        ? `<span class="text-sage-600 dark:text-emerald-300 font-semibold">Detected ${items.length} menu item${items.length === 1 ? '' : 's'}</span> (e.g. ${escapeHtml(items[0].name)} — ${items[0].cal} kcal, ${items[0].protein}g P)`
+        : (textEl?.value?.trim() ? '<span class="text-terra-600">No items matched yet — include item name &amp; calories on each line.</span>' : '');
+    }
+  };
+  textEl?.addEventListener('input', updatePreview);
+  chainEl?.addEventListener('input', updatePreview);
+
+  document.getElementById('im-file-input')?.addEventListener('change', e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (chainEl && !chainEl.value.trim()) {
+      chainEl.value = file.name.replace(/\.(csv|txt)$/i, '').replace(/[_-]+/g, ' ').trim();
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (textEl) textEl.value = String(reader.result || '');
+      updatePreview();
+    };
+    reader.readAsText(file);
+  });
+
+  document.getElementById('im-cancel')?.addEventListener('click', closeDetailModal);
+  document.getElementById('im-save')?.addEventListener('click', () => {
+    const chain = (chainEl?.value || '').trim() || 'My Restaurant';
+    const items = parseRestaurantMenuText(textEl?.value || '', chain);
+    if (!items.length) {
+      showToast('Paste at least 1 menu item with calories first.');
+      return;
+    }
+    if (!Array.isArray(state.customMenus)) state.customMenus = [];
+    state.customMenus = [...items, ...state.customMenus];
+    state.ffChain = chain;
+    saveState();
+    closeDetailModal();
+    render();
+    const det = document.getElementById('ff-picker-details');
+    if (det) det.open = true;
+    showToast(`Imported ${items.length} item${items.length === 1 ? '' : 's'} for ${chain}!`);
+  });
+}
+
+/* ---------------- NEURODIVERGENT EATING SUPPORT (Clinical OT & Dietetics) ---------------- */
+// Grounded in Interoception (Mahler, 2016), Executive Function (Barkley, 2015),
+// Sensory Food Selectivity (Cermak et al., 2010), & Stimulant Appetite Guidelines (Cortese et al., 2018).
+const ND_EATING_BARRIERS = {
+  overwhelmed: {
+    label: 'Too Overwhelmed',
+    cue: 'Decision fatigue & multi-step prep trigger freeze (Barkley, 2015). Shrink the bar to 1 zero-prep bite—eating anything breaks the inertia.',
+    picks: [
+      { id: 'nde-1', name: 'Ready-to-drink protein shake', cal: 160, protein: 30, tier: 1 },
+      { id: 'nde-2', name: 'Cheese stick + handful of crackers', cal: 210, protein: 10, tier: 1 },
+      { id: 'nde-3', name: 'Greek yogurt cup (no prep)', cal: 140, protein: 15, tier: 1 },
+      { id: 'nde-4', name: 'Peanut butter spoonful + banana', cal: 290, protein: 8, tier: 1 }
+    ]
+  },
+  no_appetite: {
+    label: 'No Appetite / Meds',
+    cue: 'Stimulant meds & stress blunt hunger cues (Cortese et al., 2018). Cold, liquid, or low-chew options are easiest to tolerate mechanically.',
+    picks: [
+      { id: 'nde-5', name: 'Cold protein shake or chocolate milk', cal: 220, protein: 24, tier: 1 },
+      { id: 'nde-6', name: 'Fruit & yogurt smoothie', cal: 280, protein: 18, tier: 1 },
+      { id: 'nde-7', name: 'Applesauce pouch + string cheese', cal: 150, protein: 7, tier: 1 },
+      { id: 'nde-8', name: 'Broth or sippable soup cup', cal: 120, protein: 10, tier: 1 }
+    ]
+  },
+  sensory: {
+    label: 'Sensory / Texture Ick',
+    cue: 'Predictable, neutral-flavor, separate-component foods lower sensory load (Cermak et al., 2010). Stick to crisp, dry, or smooth textures you trust.',
+    picks: [
+      { id: 'nde-9', name: 'Plain toast or bagel + butter/cream cheese', cal: 260, protein: 8, tier: 2 },
+      { id: 'nde-10', name: 'Dry cereal or pretzels + milk on the side', cal: 220, protein: 9, tier: 1 },
+      { id: 'nde-11', name: 'Plain rice + salted rotisserie chicken (separate)', cal: 380, protein: 32, tier: 3 },
+      { id: 'nde-12', name: 'Crackers + sliced turkey (deconstructed)', cal: 240, protein: 18, tier: 2 }
+    ]
+  },
+  starving: {
+    label: 'Forgot Until Starving',
+    cue: 'Interoceptive delay can make hunger hit as nausea or shakiness (Mahler, 2016). Start with fast, gentle carbs first, then add protein 10 min later.',
+    picks: [
+      { id: 'nde-13', name: 'Banana or crackers + sips of water (gentle bridge)', cal: 130, protein: 2, tier: 1 },
+      { id: 'nde-14', name: 'Toast + peanut butter', cal: 280, protein: 10, tier: 2 },
+      { id: 'nde-15', name: 'Microwaved oatmeal packet + milk', cal: 260, protein: 12, tier: 2 },
+      { id: 'nde-16', name: 'Protein bar + water', cal: 220, protein: 20, tier: 1 }
+    ]
+  }
+};
+
 function renderMealsDiary() {
   const filt = state.fuelFilter || 'all';
   const quickList = filt === 'safe' ? LOW_DOPAMINE_MEALS : QUICK_FOODS;
   const cats = ['Breakfast', 'Lunch', 'Dinner', 'Snacks'];
   const grouped = cats.map(c => ({ cat: c, items: state.meals.filter(m => normalizeMealCat(m.cat) === c) }));
+  const goalKey = state.fitnessPrefs?.goalKey || 'gain_weight';
+  const showBoosters = !['lose_fat', 'mobility'].includes(goalKey);
+
+  const ndKey = ND_EATING_BARRIERS[state.ndEatBarrier] ? state.ndEatBarrier : 'overwhelmed';
+  const ndBar = ND_EATING_BARRIERS[ndKey];
+  const safeList = Array.isArray(state.safeFoods) ? state.safeFoods : [];
 
   return `
-    <!-- #2 Low-Dopamine Filter + Quick-Add + #4 Calorie-Dense Boosters + #6 Favorites -->
-    <section class="card p-5 space-y-4">
+    <!-- Compact Collapsible Neurodivergent Eating Support ("Hard to Eat Right Now?") -->
+    <details id="nd-eat-details" class="card border-l-4 border-l-plum-500">
+      <summary class="px-4 py-2.5 flex items-center justify-between gap-2 cursor-pointer list-none select-none">
+        <div class="flex items-center gap-2 min-w-0">
+          <i data-lucide="heart-handshake" class="w-4 h-4 text-plum-500 shrink-0"></i>
+          <span class="text-xs font-bold truncate">Hard to eat right now?</span>
+          <span class="text-[11px] text-muted truncate">· Low-friction support &amp; Safe Foods</span>
+        </div>
+        <span class="text-[11px] font-semibold text-plum-600 dark:text-purple-300 shrink-0">Open ▾</span>
+      </summary>
+      <div class="px-4 pb-3.5 pt-2 border-t border-theme space-y-3">
+        <!-- Barrier Selector -->
+        <div class="flex flex-wrap gap-1.5">
+          ${Object.entries(ND_EATING_BARRIERS).map(([k, v]) => `<button type="button" data-nd-barrier="${k}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${ndKey === k ? 'bg-plum-500 text-white border-plum-500' : 'border-theme surface-muted text-muted'}">${escapeHtml(v.label)}</button>`).join('')}
+        </div>
+        <p class="text-[11px] text-muted leading-snug">${escapeHtml(ndBar.cue)}</p>
+
+        <!-- Action Bar: Zero-Decision Pick + No-Numbers Fed Check -->
+        <div class="flex flex-wrap gap-1.5">
+          <button type="button" id="nd-eat-pick-one" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-plum-500 text-white">Pick 1 Zero-Prep Bite For Me</button>
+          <button type="button" id="nd-eat-just-fed" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-sage-500/15 text-sage-700 dark:text-emerald-300">✓ I Ate Something (Skip Numbers)</button>
+        </div>
+
+        <!-- Low-Friction Picks for Selected Barrier -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+          ${ndBar.picks.map(p => `<div class="p-2 rounded-xl surface-muted flex items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <div class="font-medium truncate">${escapeHtml(p.name)}</div>
+              <div class="text-[10px] text-muted">${p.cal} kcal · ${p.protein}g P · Tier ${p.tier}</div>
+            </div>
+            <button type="button" data-nd-log-pick="${p.id}" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent shrink-0">+ Log</button>
+          </div>`).join('')}
+        </div>
+
+        <!-- Personal Safe Foods Bank -->
+        <div class="pt-2 border-t border-theme space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-muted">My Safe / Reliable Foods (${safeList.length})</span>
+            <span class="text-[10px] text-muted">Zero-guilt fallback list</span>
+          </div>
+          ${safeList.length ? `<div class="flex flex-wrap gap-1.5">
+            ${safeList.map((sf, idx) => `<div class="inline-flex items-center rounded-full border border-theme surface-muted overflow-hidden">
+              <button type="button" data-log-safe-food="${idx}" class="px-2.5 py-0.5 text-[11px] font-semibold hover:opacity-80">+ ${escapeHtml(sf.name)}${sf.cal ? ` (${sf.cal})` : ''}</button>
+              <button type="button" data-del-safe-food="${idx}" class="px-1.5 py-0.5 text-[10px] text-muted hover:text-terra-500">×</button>
+            </div>`).join('')}
+          </div>` : `<p class="text-[11px] text-muted">Save foods you can almost always tolerate (calories optional).</p>`}
+          <form id="add-safe-food-form" class="flex flex-wrap sm:flex-nowrap gap-1.5">
+            <input id="sf-name" type="text" placeholder="Add a safe food (e.g. buttered toast, fairlife shake)..." class="flex-1 min-w-[150px] px-2.5 py-1 rounded-lg text-xs" required />
+            <input id="sf-cal" type="number" min="0" placeholder="kcal (opt.)" class="w-24 px-2 py-1 rounded-lg text-xs" />
+            <input id="sf-pro" type="number" min="0" placeholder="P g (opt.)" class="w-20 px-2 py-1 rounded-lg text-xs" />
+            <button type="submit" class="px-3 py-1 rounded-lg text-xs font-semibold bg-accent text-white shrink-0">Save</button>
+          </form>
+        </div>
+        <p class="text-[10px] text-muted leading-snug">Fed is best. If eating feels consistently hard or you're losing weight unintentionally, check in with a doctor or registered dietitian.</p>
+      </div>
+    </details>
+
+    <!-- Consolidated Log Food Card (Scanner + Quick Entry + Collapsible Quick-Add) -->
+    <section class="card p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h3 class="text-sm font-bold">${filt === 'safe' ? 'Low-Dopamine / Can\'t-Cook Safe Meals' : 'Quick-Add Foods'}</h3>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <button type="button" id="open-food-scanner" class="px-3 py-1 rounded-full text-[11px] font-semibold bg-accent text-white inline-flex items-center gap-1"><i data-lucide="scan-barcode" class="w-3.5 h-3.5"></i>Scan Food</button>
-          <button data-fuel-filter="all" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${filt === 'all' ? 'bg-accent-soft text-accent' : 'surface-muted text-muted'}">All Foods</button>
-          <button data-fuel-filter="safe" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${filt === 'safe' ? 'bg-sage-500 text-white' : 'surface-muted text-muted'}">Low-Dopamine Safe</button>
-        </div>
-      </div>
-      <div class="flex flex-wrap gap-2">
-        ${quickList.map(f => `<button data-qf="${f.id}" data-qf-src="${filt === 'safe' ? 'safe' : 'std'}" class="px-3 py-1.5 rounded-full text-xs font-medium border border-theme surface-muted hover:opacity-80">+ ${escapeHtml(f.name)} <span class="text-muted">(${f.cal} kcal · ${f.protein}g P)</span></button>`).join('')}
+        <h3 class="text-sm font-bold">Log Food</h3>
+        <button type="button" id="open-food-scanner" class="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-accent text-white inline-flex items-center gap-1"><i data-lucide="scan-barcode" class="w-3.5 h-3.5"></i>Scan Barcode / Search</button>
       </div>
 
-      <!-- #4 Calorie-Dense Boosters -->
-      <div class="pt-3 border-t border-theme">
-        <div class="text-[11px] font-bold uppercase text-muted mb-2">Calorie-Dense Boosters (easy surplus)</div>
-        <div class="flex flex-wrap gap-1.5">
-          ${CALORIE_BOOSTERS.map(b => `<button data-booster="${b.id}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-warm-500/15 text-warm-600 dark:text-amber-300 hover:opacity-85">+ ${escapeHtml(b.name)} (+${b.cal})</button>`).join('')}
-        </div>
-      </div>
-
-      <!-- #6 Saved Custom Meals & Favorites -->
-      ${(state.savedMeals || []).length ? `
-      <div class="pt-3 border-t border-theme">
-        <div class="text-[11px] font-bold uppercase text-muted mb-2">Saved Favorites (1-tap)</div>
-        <div class="flex flex-wrap gap-1.5">
-          ${state.savedMeals.map((sm, si) => `<div class="inline-flex items-center rounded-full border border-theme surface-muted overflow-hidden"><button data-log-saved="${si}" class="px-2.5 py-1 text-[11px] font-semibold hover:opacity-80">★ ${escapeHtml(sm.name)} (${sm.cal})</button><button data-del-saved="${si}" class="px-1.5 py-1 text-[10px] text-muted hover:text-terra-500">×</button></div>`).join('')}
-        </div>
-      </div>` : ''}
-
-      <!-- Custom Meal Entry with Category + Macro Fields -->
-      <form id="custom-meal-form" class="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-3 border-t border-theme">
-        <input id="meal-name" type="text" placeholder="Custom food..." class="col-span-2 px-3 py-2 rounded-xl text-sm" required />
-        <select id="meal-cat" class="px-3 py-2 rounded-xl text-sm">
+      <form id="custom-meal-form" class="grid grid-cols-2 sm:grid-cols-6 gap-2">
+        <input id="meal-name" type="text" placeholder="Food name..." class="col-span-2 px-3 py-1.5 rounded-xl text-xs" required />
+        <select id="meal-cat" class="px-2.5 py-1.5 rounded-xl text-xs">
           ${cats.map(c => `<option value="${c}">${c}</option>`).join('')}
         </select>
-        <input id="meal-cal" type="number" placeholder="Calories" class="px-3 py-2 rounded-xl text-sm" min="0" required />
-        <input id="meal-pro" type="number" placeholder="Protein g" class="px-3 py-2 rounded-xl text-sm" min="0" />
-        <button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Log</button>
+        <input id="meal-cal" type="number" placeholder="kcal" class="px-2.5 py-1.5 rounded-xl text-xs" min="0" required />
+        <input id="meal-pro" type="number" placeholder="Protein g" class="px-2.5 py-1.5 rounded-xl text-xs" min="0" />
+        <button type="submit" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-accent text-white">Log</button>
       </form>
+
+      ${(state.savedMeals || []).length ? `
+      <div class="pt-2 border-t border-theme flex flex-wrap items-center gap-1.5">
+        <span class="text-[10px] font-bold uppercase text-muted mr-1">Favorites:</span>
+        ${state.savedMeals.map((sm, si) => `<div class="inline-flex items-center rounded-full border border-theme surface-muted overflow-hidden"><button data-log-saved="${si}" class="px-2.5 py-0.5 text-[11px] font-semibold hover:opacity-80">★ ${escapeHtml(sm.name)} (${sm.cal})</button><button data-del-saved="${si}" class="px-1.5 py-0.5 text-[10px] text-muted hover:text-terra-500">×</button></div>`).join('')}
+      </div>` : ''}
+
+      <details class="pt-2 border-t border-theme">
+        <summary class="flex items-center justify-between cursor-pointer list-none select-none text-xs font-semibold text-accent">
+          <span>Quick-Add Foods${showBoosters ? ' &amp; Boosters' : ''} (${quickList.length})</span>
+          <span class="text-[10px] text-muted font-normal">Tap to expand ▾</span>
+        </summary>
+        <div class="pt-2.5 space-y-2.5">
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" data-fuel-filter="all" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${filt === 'all' ? 'bg-accent-soft text-accent' : 'surface-muted text-muted'}">All Foods</button>
+            <button type="button" data-fuel-filter="safe" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${filt === 'safe' ? 'bg-sage-500 text-white' : 'surface-muted text-muted'}">No-Cook / Low-Friction</button>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            ${quickList.map(f => `<button type="button" data-qf="${f.id}" data-qf-src="${filt === 'safe' ? 'safe' : 'std'}" class="px-2.5 py-1 rounded-full text-[11px] font-medium border border-theme surface-muted hover:opacity-80">+ ${escapeHtml(f.name)} <span class="text-muted">(${f.cal} · ${f.protein}g P)</span></button>`).join('')}
+          </div>
+          ${showBoosters ? `
+          <div class="pt-2 border-t border-theme">
+            <div class="text-[10px] font-bold uppercase text-muted mb-1.5">Calorie-Dense Boosters</div>
+            <div class="flex flex-wrap gap-1.5">
+              ${CALORIE_BOOSTERS.map(b => `<button type="button" data-booster="${b.id}" class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-warm-500/15 text-warm-600 dark:text-amber-300 hover:opacity-85">+ ${escapeHtml(b.name)} (+${b.cal})</button>`).join('')}
+            </div>
+          </div>` : ''}
+        </div>
+      </details>
+
+      <!-- Collapsible Fast Food & Restaurant Picker + Menu Importer -->
+      ${(() => {
+        const allItems = getAllRestaurantItems();
+        const totals = getMealsTotals();
+        const targets = getMacroTargets();
+        const calLeft = Math.max(0, targets.cal - totals.cal);
+        const goalKey = state.fitnessPrefs?.goalKey || 'build_muscle';
+        const selChain = state.ffChain || 'all';
+        const fitOnly = !!state.ffFitOnly;
+        const q = (state.ffQuery || '').trim().toLowerCase();
+
+        const chains = Array.from(new Set(allItems.map(x => x.chain)));
+        const customCount = (state.customMenus || []).length;
+        const fitsToday = (it) => (calLeft >= 150 ? it.cal <= calLeft + 100 : it.cal <= targets.cal * 0.45);
+
+        let list = allItems.filter(it => {
+          if (selChain === 'custom') return it.isCustom;
+          if (selChain !== 'all' && it.chain !== selChain) return false;
+          if (fitOnly && !fitsToday(it)) return false;
+          if (q && !(it.name.toLowerCase().includes(q) || it.chain.toLowerCase().includes(q))) return false;
+          return true;
+        });
+
+        // Sort by goal relevance: higher protein density for cuts/muscle, higher total cal+pro for gain
+        list = list.slice().sort((a, b) => {
+          if (goalKey === 'gain_weight') return (b.cal + b.protein * 10) - (a.cal + a.protein * 10);
+          return (b.protein / Math.max(100, b.cal)) - (a.protein / Math.max(100, a.cal));
+        });
+
+        return `<details id="ff-picker-details" class="pt-2 border-t border-theme">
+          <summary class="flex items-center justify-between cursor-pointer list-none select-none text-xs font-semibold text-accent">
+            <span class="flex items-center gap-1.5"><i data-lucide="store" class="w-3.5 h-3.5"></i>Fast Food &amp; Restaurant Picker (${allItems.length})</span>
+            <span class="text-[10px] text-muted font-normal">FDA data + Import ▾</span>
+          </summary>
+          <div class="pt-2.5 space-y-2.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <select id="ff-chain-sel" class="px-2.5 py-1 rounded-lg text-xs font-semibold flex-1 min-w-[130px]">
+                <option value="all" ${selChain === 'all' ? 'selected' : ''}>All Chains (${allItems.length})</option>
+                ${customCount ? `<option value="custom" ${selChain === 'custom' ? 'selected' : ''}>My Imported Menus (${customCount})</option>` : ''}
+                ${chains.map(c => `<option value="${escapeHtml(c)}" ${selChain === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+              </select>
+              <button type="button" id="ff-fit-toggle" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${fitOnly ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted text-muted'}">${fitOnly ? '✓ ' : ''}Fits Today (${calLeft} kcal)</button>
+              <button type="button" id="open-import-menu" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent">+ Import Menu</button>
+            </div>
+            <input id="ff-search" type="text" value="${escapeHtml(state.ffQuery || '')}" placeholder="Filter items (e.g. grilled, bowl, wrap, egg)..." class="w-full px-2.5 py-1.5 rounded-lg text-xs" />
+            <div class="space-y-1.5 max-h-56 overflow-y-auto">
+              ${list.length === 0 ? `<p class="text-xs text-muted text-center py-3">No items match — clear filters or tap <strong>+ Import Menu</strong>.</p>` : list.slice(0, 30).map(it => {
+                const fits = fitsToday(it);
+                return `<div class="p-2 rounded-xl surface-muted flex items-center justify-between gap-2 text-xs">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-accent-soft text-accent shrink-0">${escapeHtml(it.chain)}</span>
+                      ${fits ? `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-sage-500/15 text-sage-700 dark:text-emerald-300 shrink-0">Fits</span>` : ''}
+                      <span class="font-medium truncate">${escapeHtml(it.name)}</span>
+                    </div>
+                    <div class="text-[10px] text-muted mt-0.5 tabular-nums">${it.cal} kcal · <strong>${it.protein}g P</strong> · ${it.carbs || 0}g C · ${it.fat || 0}g F</div>
+                  </div>
+                  <div class="flex items-center gap-1 shrink-0">
+                    <button type="button" data-log-ff="${escapeHtml(it.id)}" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-accent text-white">+ Log</button>
+                    ${it.isCustom ? `<button type="button" data-del-cm="${escapeHtml(it.id)}" class="p-1 text-muted hover:text-terra-500" title="Remove imported item"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>` : ''}
+                  </div>
+                </div>`;
+              }).join('')}
+            </div>
+          </div>
+        </details>`;
+      })()}
     </section>
 
-    <!-- #7 Meal-Category Grouping, Edit & Duplicate Yesterday -->
-    <section class="card p-5 space-y-4">
+    <!-- Compact Today's Diary -->
+    <section class="card p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="text-sm font-bold">Today's Diary (${state.meals.length})</h3>
-        ${(state.yesterdayMeals || []).length ? `<button id="dup-yesterday" class="px-3 py-1 rounded-lg text-[11px] font-semibold surface-muted hover:opacity-80">Duplicate Yesterday (${state.yesterdayMeals.length})</button>` : ''}
+        ${(state.yesterdayMeals || []).length ? `<button type="button" id="dup-yesterday" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold surface-muted hover:opacity-80">Duplicate Yesterday (${state.yesterdayMeals.length})</button>` : ''}
       </div>
-      ${state.meals.length === 0 ? `<div class="p-4 rounded-xl surface-muted text-center space-y-1"><div class="text-sm font-semibold">No meals logged yet today</div><p class="text-xs text-muted">Tap a quick-add food above, duplicate yesterday, or use <strong>Scan Food</strong> for exact label macros.</p></div>` : `
-        <div class="space-y-4">
+      ${state.meals.length === 0 ? `<div class="p-3 rounded-xl surface-muted text-center text-xs text-muted">No meals logged yet today — use <strong>Scan Barcode</strong>, log above, or expand Quick-Add.</div>` : `
+        <div class="space-y-3">
           ${grouped.filter(g => g.items.length).map(g => `
             <div>
-              <div class="text-[11px] font-bold uppercase tracking-wider text-muted mb-1.5">${g.cat}</div>
+              <div class="text-[10px] font-bold uppercase tracking-wider text-muted mb-1">${g.cat}</div>
               <div class="divide-y divide-slate-200/70 dark:divide-slate-700/60 border border-theme rounded-xl px-3">
-                ${g.items.map(m => `<div class="py-2.5 flex items-center justify-between gap-2 text-sm">
+                ${g.items.map(m => `<div class="py-2 flex items-center justify-between gap-2 text-xs">
                   <div class="min-w-0">
                     <div class="font-medium truncate">${escapeHtml(m.name)}</div>
-                    <div class="text-[11px] text-muted">${m.time || ''}${m.carbs || m.fat ? ` · ${m.carbs || 0}g C · ${m.fat || 0}g F` : ''}</div>
+                    <div class="text-[10px] text-muted">${m.time || ''}${m.carbs || m.fat ? ` · ${m.carbs || 0}g C · ${m.fat || 0}g F` : ''}</div>
                   </div>
                   <div class="flex items-center gap-2 shrink-0">
-                    <span class="text-xs font-semibold">${m.cal} kcal · ${m.protein}g P</span>
-                    <button data-fav-meal="${m.id}" title="Save to favorites" class="text-muted hover:text-amber-500"><i data-lucide="star" class="w-3.5 h-3.5"></i></button>
-                    <button data-edit-meal="${m.id}" title="Edit meal" class="text-muted hover:text-accent"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
-                    <button data-del-meal="${m.id}" title="Delete" class="text-muted hover:text-terra-500"><i data-lucide="x" class="w-4 h-4"></i></button>
+                    <span class="font-semibold tabular-nums">${m.cal} kcal · ${m.protein}g P</span>
+                    <button type="button" data-fav-meal="${m.id}" title="Save to favorites" class="text-muted hover:text-amber-500"><i data-lucide="star" class="w-3.5 h-3.5"></i></button>
+                    <button type="button" data-edit-meal="${m.id}" title="Edit meal" class="text-muted hover:text-accent"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                    <button type="button" data-del-meal="${m.id}" title="Delete" class="text-muted hover:text-terra-500"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
                   </div>
                 </div>`).join('')}
               </div>
@@ -4882,6 +5565,116 @@ function openFoodScannerModal() {
 
 function bindMeals() {
   document.getElementById('open-food-scanner')?.addEventListener('click', openFoodScannerModal);
+  document.getElementById('open-import-menu')?.addEventListener('click', openImportMenuModal);
+  // Neurodivergent Eating Support handlers
+  document.querySelectorAll('[data-nd-barrier]').forEach(b => b.addEventListener('click', () => {
+    state.ndEatBarrier = b.dataset.ndBarrier; saveState(); render();
+    const det = document.getElementById('nd-eat-details'); if (det) det.open = true;
+  }));
+  document.getElementById('nd-eat-just-fed')?.addEventListener('click', () => {
+    state.bodyCheck.fed = true;
+    addXP(5, 'Nourished yourself — fed is best!');
+    render();
+  });
+  document.getElementById('nd-eat-pick-one')?.addEventListener('click', () => {
+    const bar = ND_EATING_BARRIERS[state.ndEatBarrier] || ND_EATING_BARRIERS.overwhelmed;
+    const pool = [...(state.safeFoods || []).map(sf => ({ name: sf.name, cal: sf.cal || 0, protein: sf.protein || 0 })), ...bar.picks];
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    if (!pick) return;
+    openDetailModal('Just This One Thing', `
+      <div class="space-y-3 text-center py-2">
+        <p class="text-xs text-muted">Skip the whole decision. Just grab this one low-friction option:</p>
+        <div class="p-4 rounded-2xl bg-plum-500/10 border border-plum-500/30">
+          <div class="text-base font-bold">${escapeHtml(pick.name)}</div>
+          ${pick.cal ? `<div class="text-xs text-muted mt-1">${pick.cal} kcal · ${pick.protein || 0}g protein</div>` : '<div class="text-xs text-muted mt-1">From your Safe Foods list</div>'}
+        </div>
+        <div class="flex justify-center gap-2 pt-1">
+          <button type="button" id="nd-pick-log-now" class="px-4 py-2 rounded-xl text-xs font-semibold bg-accent text-white">Log It &amp; Mark Fed</button>
+          <button type="button" id="nd-pick-close" class="px-4 py-2 rounded-xl text-xs font-semibold surface-muted">Close</button>
+        </div>
+      </div>
+    `);
+    document.getElementById('nd-pick-close')?.addEventListener('click', closeDetailModal);
+    document.getElementById('nd-pick-log-now')?.addEventListener('click', () => {
+      if (pick.cal > 0) {
+        state.meals.unshift({ id: 'm-' + Date.now(), name: pick.name, cal: pick.cal, protein: pick.protein || 0, carbs: 0, fat: 0, fiber: 0, cat: defaultMealCatByHour(), time: nowTime() });
+      }
+      state.bodyCheck.fed = true;
+      addXP(6, `Fed: ${pick.name}`);
+      closeDetailModal();
+      render();
+    });
+  });
+  document.querySelectorAll('[data-nd-log-pick]').forEach(b => b.addEventListener('click', () => {
+    const allPicks = Object.values(ND_EATING_BARRIERS).flatMap(v => v.picks);
+    const p = allPicks.find(x => x.id === b.dataset.ndLogPick);
+    if (!p) return;
+    state.meals.unshift({ id: 'm-' + Date.now(), name: p.name, cal: p.cal, protein: p.protein, carbs: 0, fat: 0, fiber: 0, cat: defaultMealCatByHour(), time: nowTime() });
+    state.bodyCheck.fed = true; addXP(5, `Logged ${p.name}`); render();
+    const det = document.getElementById('nd-eat-details'); if (det) det.open = true;
+  }));
+  document.getElementById('add-safe-food-form')?.addEventListener('submit', e => {
+    e.preventDefault();
+    const name = (document.getElementById('sf-name')?.value || '').trim();
+    if (!name) return;
+    if (!Array.isArray(state.safeFoods)) state.safeFoods = [];
+    state.safeFoods.unshift({
+      name,
+      cal: Number(document.getElementById('sf-cal')?.value) || 0,
+      protein: Number(document.getElementById('sf-pro')?.value) || 0
+    });
+    saveState(); render();
+    const det = document.getElementById('nd-eat-details'); if (det) det.open = true;
+    showToast(`Saved "${name}" to your Safe Foods!`);
+  });
+  document.querySelectorAll('[data-log-safe-food]').forEach(b => b.addEventListener('click', () => {
+    const sf = (state.safeFoods || [])[Number(b.dataset.logSafeFood)];
+    if (!sf) return;
+    if (sf.cal > 0) {
+      state.meals.unshift({ id: 'm-' + Date.now(), name: sf.name, cal: sf.cal, protein: sf.protein || 0, carbs: 0, fat: 0, fiber: 0, cat: defaultMealCatByHour(), time: nowTime() });
+    }
+    state.bodyCheck.fed = true; addXP(5, `Fed: ${sf.name}`); render();
+    const det = document.getElementById('nd-eat-details'); if (det) det.open = true;
+  }));
+  document.querySelectorAll('[data-del-safe-food]').forEach(b => b.addEventListener('click', () => {
+    state.safeFoods.splice(Number(b.dataset.delSafeFood), 1); saveState(); render();
+    const det = document.getElementById('nd-eat-details'); if (det) det.open = true;
+  }));
+  document.getElementById('ff-chain-sel')?.addEventListener('change', e => {
+    state.ffChain = e.target.value || 'all'; saveState(); render();
+    const det = document.getElementById('ff-picker-details'); if (det) det.open = true;
+  });
+  document.getElementById('ff-fit-toggle')?.addEventListener('click', () => {
+    state.ffFitOnly = !state.ffFitOnly; saveState(); render();
+    const det = document.getElementById('ff-picker-details'); if (det) det.open = true;
+  });
+  document.getElementById('ff-search')?.addEventListener('input', e => {
+    state.ffQuery = e.target.value || ''; saveState();
+    const pos = e.target.selectionStart;
+    render();
+    const det = document.getElementById('ff-picker-details'); if (det) det.open = true;
+    const inp = document.getElementById('ff-search');
+    if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (_) {} }
+  });
+  document.querySelectorAll('[data-log-ff]').forEach(b => b.addEventListener('click', () => {
+    const it = getAllRestaurantItems().find(x => x.id === b.dataset.logFf);
+    if (!it) return;
+    state.meals.unshift({
+      id: 'm-' + Date.now(),
+      name: `${it.chain}: ${it.name}`,
+      cal: it.cal, protein: it.protein, carbs: it.carbs || 0, fat: it.fat || 0, fiber: it.fiber || 0,
+      cat: defaultMealCatByHour(),
+      time: nowTime()
+    });
+    state.bodyCheck.fed = true; addXP(5, `Logged ${it.chain}`); render();
+    const det = document.getElementById('ff-picker-details'); if (det) det.open = true;
+  }));
+  document.querySelectorAll('[data-del-cm]').forEach(b => b.addEventListener('click', () => {
+    state.customMenus = (state.customMenus || []).filter(x => x.id !== b.dataset.delCm);
+    saveState(); render();
+    const det = document.getElementById('ff-picker-details'); if (det) det.open = true;
+    showToast('Removed imported menu item.');
+  }));
   bindAppleHealthHandlers('food');
   const allRecipes = () => [...RECIPES.map(r => ({ ...r, isCustom: false })), ...(state.customRecipes || []).map(r => ({ ...r, isCustom: true }))];
   const nowTime = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -5204,18 +5997,17 @@ function renderWkSession() {
           </div>
         </div>
       ` : ''}
-    </section>
 
-    <!-- Calm Smart Trainer Insight (only shows when actionable) -->
-    ${(() => {
-      const ins = getWorkoutReadinessInsight();
-      if (!ins) return '';
-      const tone = ins.kind === 'progress' ? 'border-l-sage-500' : ins.kind === 'deload_active' || ins.kind === 'recovery' ? 'border-l-warm-500' : 'border-l-calm-500';
-      return `<section class="card px-4 py-2.5 flex items-center justify-between gap-3 border-l-4 ${tone}">
-        <div class="text-xs text-muted min-w-0"><strong class="text-slate-800 dark:text-slate-100">Coach:</strong> ${escapeHtml(ins.text)}</div>
-        ${ins.cta && ins.action !== 'none' ? `<button type="button" data-coach-action="${escapeHtml(ins.action)}" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent shrink-0">${escapeHtml(ins.cta)}</button>` : ''}
-      </section>`;
-    })()}
+      <!-- Integrated Smart Trainer Insight (only shows when actionable) -->
+      ${(() => {
+        const ins = getWorkoutReadinessInsight();
+        if (!ins) return '';
+        return `<div class="pt-2.5 border-t border-theme flex items-center justify-between gap-2.5">
+          <div class="text-xs text-muted min-w-0"><strong class="text-slate-800 dark:text-slate-100">Coach:</strong> ${escapeHtml(ins.text)}</div>
+          ${ins.cta && ins.action !== 'none' ? `<button type="button" data-coach-action="${escapeHtml(ins.action)}" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent shrink-0">${escapeHtml(ins.cta)}</button>` : ''}
+        </div>`;
+      })()}
+    </section>
 
     <!-- Guided Single-Card RAMP Warm-Up Runner (no logging clutter) -->
     ${(() => {
@@ -5447,7 +6239,7 @@ function renderWkSession() {
 function renderWk61225() {
   const eq = state.fitnessPrefs.equipment || 'bodyweight';
   return `<div class="space-y-4">
-    <div class="card p-4 text-sm text-muted">Interactive <strong class="text-slate-800 dark:text-slate-100">6-12-25 Giant-Set Runner</strong> — click each round as you finish it. Showing moves for <strong>${escapeHtml(eq)}</strong>.</div>
+    <div class="card p-4 text-sm text-muted">Optional advanced <strong class="text-slate-800 dark:text-slate-100">6-12-25 High-Density Giant-Set</strong> (6 heavy + 12 moderate + 25 light reps for mechanical tension &amp; metabolic stress) — tap each round as you finish. Showing moves for <strong>${escapeHtml(eq)}</strong>.</div>
     <div class="grid grid-cols-1 md:grid-cols-3 gap-4">${SIX_TWELVE_TWENTYFIVE.map((b, bi) => `
       <div class="card p-5 space-y-3">
         <h3 class="text-base font-bold">${b.label}</h3>
@@ -5485,38 +6277,40 @@ function renderWkBody() {
     }
   }
   return `
-    <section class="card p-4 space-y-2.5">
+    <!-- Consolidated Weight Goal, Coach Trend & Progress Chart -->
+    <section class="card p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 class="text-sm font-bold">Weight Goal</h3>
-          <p class="text-xs text-muted">${hasGoal && curW ? `Current <strong>${curW} lb</strong> → Goal <strong>${targetW} lb</strong> · <span class="text-accent font-semibold">${escapeHtml(deltaText)}</span>` : 'Set a target weight to track your progress on the chart.'}</p>
+          <h3 class="text-sm font-bold">Body Progress &amp; Goal</h3>
+          <p class="text-xs text-muted">${hasGoal && curW ? `Current <strong>${curW} lb</strong> → Goal <strong>${targetW} lb</strong> · <span class="text-accent font-semibold">${escapeHtml(deltaText)}</span>` : 'Set a target weight to track progress on the chart.'}</p>
         </div>
         <form id="bp-goal-form" class="flex items-center gap-1.5">
-          <input id="bp-goal-input" type="number" step="0.5" min="60" max="500" value="${hasGoal ? targetW : ''}" placeholder="Goal lb" class="w-24 px-2.5 py-1.5 rounded-lg text-xs tabular-nums" />
-          <button type="submit" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-accent text-white">Save</button>
+          <input id="bp-goal-input" type="number" step="0.5" min="60" max="500" value="${hasGoal ? targetW : ''}" placeholder="Goal lb" class="w-24 px-2.5 py-1 rounded-lg text-xs tabular-nums" />
+          <button type="submit" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-accent text-white">Save</button>
         </form>
       </div>
-      ${hasGoal && curW ? `<div class="progress-bar-track h-2"><div class="h-full bg-sage-500 rounded-full transition-all" style="width:${goalPct}%"></div></div>` : ''}
-    </section>
-    ${trend ? `<section class="card px-4 py-3 flex items-center justify-between gap-3 border-l-4 ${trend.status === 'good' ? 'border-l-sage-500' : 'border-l-warm-500'}">
-      <div class="text-xs text-muted min-w-0"><strong class="text-slate-800 dark:text-slate-100">Coach trend:</strong> ${escapeHtml(trend.text)}</div>
-      ${trend.delta ? `<button type="button" id="bp-apply-cal-delta" data-cal-delta="${trend.delta}" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-accent text-white shrink-0">${trend.delta > 0 ? '+' : ''}${trend.delta} kcal</button>` : ''}
-    </section>` : ''}
-    <section class="card p-5">
-      <div class="flex items-center justify-between mb-3">
-        <h3 class="text-sm font-bold">Body Progress Trend</h3>
-        <div class="flex gap-1">${[['weight', 'Weight (lb)'], ['waist', 'Waist (in)']].map(([k, lbl]) => `<button data-bp-metric="${k}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${metric === k ? 'bg-accent text-white' : 'surface-muted text-muted'}">${lbl}</button>`).join('')}</div>
+      ${hasGoal && curW ? `<div class="progress-bar-track h-1.5"><div class="h-full bg-sage-500 rounded-full transition-all" style="width:${goalPct}%"></div></div>` : ''}
+      <p class="text-[11px] text-muted leading-snug"><strong class="text-slate-700 dark:text-slate-200">Best way:</strong> ${escapeHtml(getBodyGoalBestWay())}</p>
+      ${trend ? `<div class="px-3 py-2 rounded-xl surface-muted flex items-center justify-between gap-2.5 border-l-4 ${trend.status === 'good' ? 'border-l-sage-500' : 'border-l-warm-500'}">
+        <div class="text-xs text-muted min-w-0"><strong class="text-slate-800 dark:text-slate-100">Coach trend:</strong> ${escapeHtml(trend.text)}</div>
+        ${trend.delta ? `<button type="button" id="bp-apply-cal-delta" data-cal-delta="${trend.delta}" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-accent text-white shrink-0">${trend.delta > 0 ? '+' : ''}${trend.delta} kcal</button>` : ''}
+      </div>` : ''}
+      <div class="pt-2 border-t border-theme space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-muted">Trend Chart</span>
+          <div class="flex gap-1">${[['weight', 'Weight (lb)'], ['waist', 'Waist (in)']].map(([k, lbl]) => `<button data-bp-metric="${k}" class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${metric === k ? 'bg-accent text-white' : 'surface-muted text-muted'}">${lbl}</button>`).join('')}</div>
+        </div>
+        <div class="relative h-48 w-full"><canvas id="body-prog-chart"></canvas></div>
       </div>
-      <div class="relative h-56 w-full"><canvas id="body-prog-chart"></canvas></div>
     </section>
-    <section class="card p-5 space-y-4">
-      <form id="body-log-form" class="flex flex-wrap gap-2">
-        <input id="bp-date" type="text" placeholder="Label (e.g. Wk 4)" class="px-3 py-2 rounded-xl text-sm" required />
-        <input id="bp-weight" type="number" step="0.1" placeholder="Weight (lb)" class="w-32 px-3 py-2 rounded-xl text-sm" required />
-        <input id="bp-waist" type="number" step="0.1" placeholder="Waist (in)" class="w-32 px-3 py-2 rounded-xl text-sm" />
-        <button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Add Entry</button>
+    <section class="card p-4 space-y-3">
+      <form id="body-log-form" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <input id="bp-date" type="text" placeholder="Label (e.g. Wk 4)" class="px-3 py-1.5 rounded-xl text-xs" required />
+        <input id="bp-weight" type="number" step="0.1" placeholder="Weight (lb)" class="px-3 py-1.5 rounded-xl text-xs" required />
+        <input id="bp-waist" type="number" step="0.1" placeholder="Waist (in)" class="px-3 py-1.5 rounded-xl text-xs" />
+        <button type="submit" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-accent text-white">Add Entry</button>
       </form>
-      <div class="space-y-1.5">${state.bodyProgress.map((bp, idx) => `<div class="flex items-center justify-between text-xs p-2.5 rounded-lg surface-muted"><span class="font-semibold">${escapeHtml(bp.date)}</span><div class="flex items-center gap-3"><span>${bp.weight} lb · ${bp.waist || '—'} in</span><button data-del-bp="${idx}" class="text-muted hover:text-terra-500"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div></div>`).join('')}</div>
+      <div class="space-y-1 max-h-48 overflow-y-auto">${state.bodyProgress.map((bp, idx) => `<div class="flex items-center justify-between text-xs px-2.5 py-1.5 rounded-lg surface-muted"><span class="font-semibold">${escapeHtml(bp.date)}</span><div class="flex items-center gap-3"><span>${bp.weight} lb · ${bp.waist || '—'} in</span><button data-del-bp="${idx}" class="text-muted hover:text-terra-500"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div></div>`).join('')}</div>
     </section>
     ${renderAppleHealthCard('body')}`;
 }
@@ -6437,40 +7231,38 @@ function viewSchool() {
         </div>
       </div>
 
-      <!-- Compact Summary & Weekly Study Progress -->
-      <section class="card p-4 space-y-3">
+      <!-- Consolidated Study Summary, Progress & Status Filter -->
+      <section class="card p-3.5 space-y-2.5">
         <div class="grid grid-cols-3 gap-2 text-center">
-          <div class="p-2 rounded-xl surface-muted">
-            <div class="text-base font-bold tabular-nums">${activeAll.length}</div>
+          <div class="py-1.5 px-2 rounded-xl surface-muted">
+            <div class="text-sm font-bold tabular-nums">${activeAll.length}</div>
             <div class="text-[10px] text-muted">Active</div>
           </div>
-          <div class="p-2 rounded-xl surface-muted">
-            <div class="text-base font-bold tabular-nums ${overdueList.length ? 'text-terra-600' : 'text-warm-600 dark:text-amber-300'}">${overdueList.length ? `${overdueList.length} late` : dueSoonList.length}</div>
+          <div class="py-1.5 px-2 rounded-xl surface-muted">
+            <div class="text-sm font-bold tabular-nums ${overdueList.length ? 'text-terra-600' : 'text-warm-600 dark:text-amber-300'}">${overdueList.length ? `${overdueList.length} late` : dueSoonList.length}</div>
             <div class="text-[10px] text-muted">${overdueList.length ? 'Overdue' : 'Due ≤ 3d'}</div>
           </div>
-          <div class="p-2 rounded-xl surface-muted">
-            <div class="text-base font-bold tabular-nums text-accent">${spread[0].mins}m</div>
+          <div class="py-1.5 px-2 rounded-xl surface-muted">
+            <div class="text-sm font-bold tabular-nums text-accent">${spread[0].mins}m</div>
             <div class="text-[10px] text-muted">Today's Pace</div>
           </div>
         </div>
-        <div class="space-y-1.5">
-          <div class="flex items-center justify-between text-xs">
+        <div class="space-y-1">
+          <div class="flex items-center justify-between text-[11px]">
             <span class="font-semibold">Study Progress</span>
             <span class="text-muted tabular-nums">${doneHrs.toFixed(1)} / ${totalHrs.toFixed(1)} hrs (${wkPct}%)</span>
           </div>
           <div class="progress-bar-track h-1.5"><div class="h-full bg-sage-500 rounded-full transition-all" style="width:${wkPct}%"></div></div>
         </div>
+        <div class="pt-2 border-t border-theme flex flex-wrap items-center gap-1.5">
+          ${[
+            ['active', `Active (${activeAll.length})`],
+            ['soon', `Due Soon (${dueSoonList.length})`],
+            ['overdue', `Overdue (${overdueList.length})`],
+            ['submitted', `Submitted (${submitted.length})`]
+          ].map(([k, lbl]) => `<button type="button" data-sc-view="${k}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${statusView === k ? 'bg-accent text-white' : 'surface-muted text-muted'}">${lbl}</button>`).join('')}
+        </div>
       </section>
-
-      <!-- Status View Tabs -->
-      <div class="flex flex-wrap items-center gap-1.5">
-        ${[
-          ['active', `Active (${activeAll.length})`],
-          ['soon', `Due Soon (${dueSoonList.length})`],
-          ['overdue', `Overdue (${overdueList.length})`],
-          ['submitted', `Submitted (${submitted.length})`]
-        ].map(([k, lbl]) => `<button type="button" data-sc-view="${k}" class="px-3 py-1 rounded-full text-[11px] font-semibold ${statusView === k ? 'bg-accent text-white' : 'surface-muted text-muted'}">${lbl}</button>`).join('')}
-      </div>
 
       <!-- Assignment Cards -->
       <div class="space-y-2.5">
@@ -7099,7 +7891,7 @@ function viewFocus() {
     <div class="space-y-5">
       <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div><h2 class="text-2xl font-bold tracking-tight">Wellness</h2><p class="text-sm text-muted">Evidence-based timer, ambient noise, cyclic sighing, CBT/DBT reset &amp; symptom tracking. <button type="button" data-open-evidence="ADHD" class="text-accent font-semibold hover:underline">Science</button></p></div>
-        ${subTabs([['focus', 'Focus Timer'], ['reset', 'Breathe & RSD'], ['workbook', 'Workbook'], ['cycle', 'Cycle']], sub, 'data-foc-sub')}
+        ${subTabs([['focus', 'Focus Timer'], ['reset', 'Breathe & Reset'], ['workbook', 'Workbook'], ['cycle', 'Cycle']], sub, 'data-foc-sub')}
       </div>
       ${sub === 'focus' ? renderWelFocus(false) : sub === 'reset' ? renderWelReset() : sub === 'workbook' ? renderWelWorkbook() : renderWelCycle()}
     </div>`;
@@ -7192,44 +7984,34 @@ function renderWelFocus(zen = false) {
         </div>
       </section>
 
-      <!-- Right Column: Soundscapes + Body Doubling + Parking Lot + Sprint Stats -->
+      <!-- Right Column: Consolidated Focus Toolkit (Ambient Sound + Parking Lot) -->
       <section class="space-y-4">
-        <!-- #9 Soundscapes + Pink Noise + Volume + Chime Preview -->
-        <div class="card p-4">
-          <div class="flex items-center justify-between mb-2">
-            <h3 class="text-sm font-bold">Ambient Sound</h3>
-            <button id="test-chime" class="text-[11px] font-semibold text-accent hover:underline">Test chime</button>
+        <div class="card p-4 space-y-3.5">
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-sm font-bold">Ambient Sound</h3>
+              <button type="button" id="test-chime" class="text-[11px] font-semibold text-accent hover:underline">Test chime</button>
+            </div>
+            <div class="grid grid-cols-4 gap-1.5 mb-2.5">
+              ${[['off', 'Off'], ['brown', 'Brown'], ['pink', 'Pink'], ['rain', 'Rain']].map(([id, lbl]) => `<button type="button" data-noise="${id}" class="py-1.5 rounded-xl text-xs font-semibold border transition ${state.timer.noise === id ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted'}">${lbl}</button>`).join('')}
+            </div>
+            <div class="flex items-center gap-2 text-xs text-muted">
+              <i data-lucide="volume-2" class="w-3.5 h-3.5 shrink-0"></i>
+              <input id="noise-vol" type="range" min="2" max="35" value="${volPct}" class="flex-1" />
+              <span id="noise-vol-lbl" class="w-8 text-right tabular-nums">${volPct}%</span>
+            </div>
           </div>
-          <div class="grid grid-cols-4 gap-1.5 mb-3">
-            ${[['off', 'Off'], ['brown', 'Brown'], ['pink', 'Pink'], ['rain', 'Rain']].map(([id, lbl]) => `<button data-noise="${id}" class="py-2 rounded-xl text-xs font-semibold border transition ${state.timer.noise === id ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted'}">${lbl}</button>`).join('')}
-          </div>
-          <div class="flex items-center gap-2 text-xs text-muted">
-            <i data-lucide="volume-2" class="w-3.5 h-3.5 shrink-0"></i>
-            <input id="noise-vol" type="range" min="2" max="35" value="${volPct}" class="flex-1" />
-            <span id="noise-vol-lbl" class="w-8 text-right tabular-nums">${volPct}%</span>
-          </div>
-        </div>
 
-        <!-- #5 Virtual Body-Doubling Card -->
-        <div class="card p-4 border-l-4 border-l-sage-500">
-          <div class="text-[10px] font-bold uppercase tracking-wider text-sage-600 dark:text-emerald-300 mb-0.5">Body Double Companion</div>
-          <p class="text-xs text-muted leading-relaxed">
-            ${state.timer.running
-              ? `I'm right here with you. Focus only on ${state.timer.intention ? `"${escapeHtml(state.timer.intention)}"` : 'your next tiny step'}. I'll nudge gently halfway.`
-              : `Pick one task, type your tiniest first move above, and press Start. You don't have to finish it—just begin.`}
-          </p>
-        </div>
-
-        <!-- #3 Hyperfocus Parking Lot -->
-        <div class="card p-4 space-y-2">
-          <div class="flex items-center justify-between">
-            <h3 class="text-sm font-bold">Parking Lot</h3>
-            <span class="text-[10px] text-muted">Drop distractions here</span>
-          </div>
-          <textarea id="parking-lot" rows="3" placeholder="Stray thoughts go here instead of breaking focus..." class="w-full p-2.5 rounded-xl text-xs resize-none">${escapeHtml(state.parkingLot || '')}</textarea>
-          <div class="flex gap-2">
-            <button id="pl-send" class="flex-1 py-1.5 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent">Send to Tasks</button>
-            <button id="pl-clear" class="px-3 py-1.5 rounded-lg text-[11px] font-semibold surface-muted">Clear</button>
+          <div class="pt-3 border-t border-theme space-y-2">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-bold">Parking Lot</h3>
+              <span class="text-[10px] text-muted">Cognitive offloading</span>
+            </div>
+            <textarea id="parking-lot" rows="2" placeholder="Drop stray thoughts here instead of breaking focus..." class="w-full p-2.5 rounded-xl text-xs resize-none">${escapeHtml(state.parkingLot || '')}</textarea>
+            <div class="flex gap-2">
+              <button type="button" id="pl-send" class="flex-1 py-1.5 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent">Send to Tasks</button>
+              <button type="button" id="pl-clear" class="px-3 py-1.5 rounded-lg text-[11px] font-semibold surface-muted">Clear</button>
+            </div>
           </div>
         </div>
 
@@ -7249,38 +8031,45 @@ function renderWelFocus(zen = false) {
 
 function renderWelReset() {
   const pat = BREATH_PATTERNS[state.breathPattern] || BREATH_PATTERNS.box;
-  return `<div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-    <section class="card p-5 lg:col-span-2">
-      <h3 class="text-sm font-bold mb-2">Quick Sensory Reset Checklist</h3>
-      <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
-        ${[['noise', 'Quiet / Brown Noise'], ['light', 'Dim Screen / Lights'], ['temp', 'Fix Temp / Clothes'], ['hunger', 'Sip Water / Snack'], ['move', 'Shake Out / Stretch']].map(([k, lbl]) => `
-          <button data-sensory="${k}" class="py-2 px-2 rounded-xl text-xs font-semibold border transition ${state.sensoryChecks[k] ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted hover:opacity-85'}">${lbl}</button>
-        `).join('')}
+  return `<div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <!-- Consolidated Guided Breathing & Quick Sensory Reset -->
+    <section class="card p-4 space-y-3">
+      <div class="flex flex-col items-center text-center">
+        <div class="flex flex-wrap justify-center gap-1.5 mb-2">
+          ${Object.entries(BREATH_PATTERNS).map(([k, v]) => `<button data-breath-pat="${k}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border ${state.breathPattern === k ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted'}">${v.label}</button>`).join('')}
+        </div>
+        <div class="w-32 h-32 flex items-center justify-center my-1">
+          <div id="breath-orb" class="w-24 h-24 rounded-full bg-sage-500/25 border-2 border-sage-500/60 flex flex-col items-center justify-center transition-transform duration-1000 ease-in-out" style="transform: scale(0.95);">
+            <span id="breath-phase-label" class="text-xs font-bold text-sage-600 dark:text-emerald-300">Ready</span>
+            <span id="breath-sec" class="text-base font-bold tabular-nums text-sage-600 dark:text-emerald-300"></span>
+          </div>
+        </div>
+        <div class="flex items-center gap-3 mt-1">
+          <button id="breath-toggle" class="px-4 py-1.5 rounded-xl text-xs font-semibold bg-sage-500 text-white">${breathRunning ? 'Stop' : 'Start Guided'}</button>
+          <span id="breath-cycles" class="text-xs text-muted">${breathCycles} cycle${breathCycles === 1 ? '' : 's'}</span>
+        </div>
+        <p class="text-[11px] text-muted mt-2">${pat.steps.map(st => `${st[0]} ${st[1]}s`).join(' · ')}</p>
+        ${pat.science ? `<p class="text-[10px] text-muted mt-1 max-w-xs leading-snug">${escapeHtml(pat.science)}</p>` : ''}
       </div>
-    </section>
-    <!-- #6 Guided Breathing Pattern Picker -->
-    <section class="card p-6 flex flex-col items-center text-center">
-      <div class="flex flex-wrap justify-center gap-1.5 mb-3">
-        ${Object.entries(BREATH_PATTERNS).map(([k, v]) => `<button data-breath-pat="${k}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border ${state.breathPattern === k ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted'}">${v.label}</button>`).join('')}
-      </div>
-      <div class="w-44 h-44 flex items-center justify-center my-2">
-        <div id="breath-orb" class="w-32 h-32 rounded-full bg-sage-500/25 border-2 border-sage-500/60 flex flex-col items-center justify-center transition-transform duration-1000 ease-in-out" style="transform: scale(0.95);">
-          <span id="breath-phase-label" class="text-xs font-bold text-sage-600 dark:text-emerald-300">Ready</span>
-          <span id="breath-sec" class="text-lg font-bold tabular-nums text-sage-600 dark:text-emerald-300"></span>
+      <div class="pt-3 border-t border-theme">
+        <div class="text-[10px] font-bold uppercase tracking-wider text-muted mb-1.5">Quick Sensory Reset</div>
+        <div class="flex flex-wrap gap-1.5">
+          ${[['noise', 'Quiet / Brown Noise'], ['light', 'Dim Lights'], ['temp', 'Temp / Clothes'], ['hunger', 'Water / Snack'], ['move', 'Shake / Stretch']].map(([k, lbl]) => `
+            <button data-sensory="${k}" class="py-1 px-2.5 rounded-full text-[11px] font-semibold border transition ${state.sensoryChecks[k] ? 'bg-sage-500 text-white border-sage-500' : 'border-theme surface-muted hover:opacity-85'}">${lbl}</button>
+          `).join('')}
         </div>
       </div>
-      <div class="flex items-center gap-3 mt-2">
-        <button id="breath-toggle" class="px-5 py-2 rounded-xl text-xs font-semibold bg-sage-500 text-white">${breathRunning ? 'Stop' : 'Start Guided'}</button>
-        <span id="breath-cycles" class="text-xs text-muted">${breathCycles} cycle${breathCycles === 1 ? '' : 's'}</span>
-      </div>
-      <p class="text-[11px] text-muted mt-3">${pat.steps.map(st => `${st[0]} ${st[1]}s`).join(' · ')}</p>
-      ${pat.science ? `<p class="text-[10px] text-muted mt-1.5 max-w-xs leading-snug">${escapeHtml(pat.science)}</p>` : ''}
     </section>
-    <section class="card p-6 space-y-3">
+    <section class="card p-4 space-y-2.5">
       <div>
-        <h3 class="text-base font-bold">RSD / Emotional Reset</h3>
+        <h3 class="text-sm font-bold">Emotional &amp; Rejection-Sensitivity Reset</h3>
         <p class="text-[11px] text-muted mt-0.5">Affect Labeling (Lieberman et al., 2007) + CBT Cognitive Reappraisal &amp; DBT "Check the Facts".</p>
-      </div><input id="rsd-f" type="text" value="${escapeHtml(state.rsdState.feeling)}" placeholder="1. What are you feeling?" class="w-full px-3 py-2 rounded-xl text-sm" /><textarea id="rsd-t" rows="2" placeholder="2. What story is your brain telling?" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.rsdState.thought)}</textarea><textarea id="rsd-r" rows="2" placeholder="3. A kinder, grounded possibility" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.rsdState.reframe)}</textarea><button id="rsd-save" class="w-full py-2.5 rounded-xl text-sm font-semibold bg-plum-500 text-white">Save Reset to History (+15 XP)</button></section>
+      </div>
+      <input id="rsd-f" type="text" value="${escapeHtml(state.rsdState.feeling)}" placeholder="1. What are you feeling?" class="w-full px-3 py-2 rounded-xl text-sm" />
+      <textarea id="rsd-t" rows="2" placeholder="2. What story is your brain telling?" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.rsdState.thought)}</textarea>
+      <textarea id="rsd-r" rows="2" placeholder="3. A kinder, grounded possibility" class="w-full px-3 py-2 rounded-xl text-sm">${escapeHtml(state.rsdState.reframe)}</textarea>
+      <button id="rsd-save" class="w-full py-2 rounded-xl text-xs font-semibold bg-plum-500 text-white">Save Reset to History (+15 XP)</button>
+    </section>
   </div>`;
 }
 
@@ -7289,22 +8078,22 @@ function renderWelWorkbook() {
   const prompt = WB_PROMPTS[(state.wbPromptIdx || 0) % WB_PROMPTS.length];
   const filt = state.wbFilter || 'all';
   const shown = filt === 'all' ? state.reflections : state.reflections.filter(r => r.type === filt);
-  return `<div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-    <section class="card p-5 space-y-3">
+  return `<div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <section class="card p-4 space-y-2.5">
       <div class="flex items-center justify-between">
-        <h3 class="text-base font-bold">Executive-Function Workbook</h3>
+        <h3 class="text-sm font-bold">Executive-Function Workbook</h3>
         <button id="wb-next-prompt" class="text-xs font-semibold text-accent hover:underline">New prompt</button>
       </div>
-      <div class="p-3 rounded-xl surface-muted text-xs font-medium">${escapeHtml(prompt)}</div>
-      <textarea id="wb-text" rows="5" placeholder="Write freely — zero perfection needed..." class="w-full p-3.5 rounded-xl text-sm"></textarea>
-      <button id="wb-save" class="px-5 py-2.5 rounded-xl text-sm font-semibold bg-accent text-white">Save Reflection (+10 XP)</button>
+      <div class="p-2.5 rounded-xl surface-muted text-xs font-medium">${escapeHtml(prompt)}</div>
+      <textarea id="wb-text" rows="3" placeholder="Write freely — zero perfection needed..." class="w-full p-3 rounded-xl text-sm"></textarea>
+      <button id="wb-save" class="px-4 py-2 rounded-xl text-xs font-semibold bg-accent text-white">Save Reflection (+10 XP)</button>
     </section>
-    <section class="card p-5 space-y-3">
+    <section class="card p-4 space-y-2.5">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h3 class="text-base font-bold">Reflections (${shown.length})</h3>
-        <div class="flex gap-1">${[['all', 'All'], ['RSD Reset', 'RSD'], ['Workbook', 'Workbook']].map(([k, lbl]) => `<button data-wb-filt="${k}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold ${filt === k ? 'bg-accent text-white' : 'surface-muted text-muted'}">${lbl}</button>`).join('')}</div>
+        <h3 class="text-sm font-bold">Reflections (${shown.length})</h3>
+        <div class="flex gap-1">${[['all', 'All'], ['RSD Reset', 'RSD'], ['Workbook', 'Workbook']].map(([k, lbl]) => `<button data-wb-filt="${k}" class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${filt === k ? 'bg-accent text-white' : 'surface-muted text-muted'}">${lbl}</button>`).join('')}</div>
       </div>
-      <div class="space-y-2 max-h-64 overflow-y-auto">${shown.length === 0 ? `<p class="text-xs text-muted">No entries match this filter yet.</p>` : shown.map(r => { const rType = r.type || 'Reflection'; const rText = (r.text || r.content || r.note || r.body || r.summary || r.feeling || '').trim(); return `<div class="p-3 rounded-xl surface-muted"><div class="flex justify-between items-center text-[11px] text-muted mb-1"><span class="font-semibold text-accent">${escapeHtml(rType)}</span><div class="flex items-center gap-2"><span>${escapeHtml(r.date || '')}</span><button data-del-ref="${escapeHtml(r.id || '')}" class="hover:text-terra-500" title="Delete reflection"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div></div><p class="text-xs leading-relaxed ${rText ? '' : 'italic text-muted'}">${rText ? escapeHtml(rText) : '(No note text saved — imported date-only entry)'}</p></div>`; }).join('')}</div>
+      <div class="space-y-1.5 max-h-56 overflow-y-auto">${shown.length === 0 ? `<p class="text-xs text-muted">No entries match this filter yet.</p>` : shown.map(r => { const rType = r.type || 'Reflection'; const rText = (r.text || r.content || r.note || r.body || r.summary || r.feeling || '').trim(); return `<div class="p-2.5 rounded-xl surface-muted"><div class="flex justify-between items-center text-[11px] text-muted mb-0.5"><span class="font-semibold text-accent">${escapeHtml(rType)}</span><div class="flex items-center gap-2"><span>${escapeHtml(r.date || '')}</span><button data-del-ref="${escapeHtml(r.id || '')}" class="hover:text-terra-500" title="Delete reflection"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div></div><p class="text-xs leading-snug ${rText ? '' : 'italic text-muted'}">${rText ? escapeHtml(rText) : '(No note text saved — imported date-only entry)'}</p></div>`; }).join('')}</div>
     </section>
     <details class="card lg:col-span-2">
       <summary class="px-5 py-3.5 flex items-center justify-between cursor-pointer list-none select-none text-sm font-bold">
@@ -7987,77 +8776,73 @@ function renderWelCycle() {
   const recMode = st.highFrictionSymptoms.length >= 2 ? 'gentle' : cur.mode;
   const phaseCap = phaseKey.charAt(0).toUpperCase() + phaseKey.slice(1);
 
-  return `<div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-    <section class="card p-5 space-y-4">
-      <div class="flex items-start justify-between gap-2">
-        <div>
-          <h3 class="text-base font-bold">Cycle &amp; Symptom Autoregulation</h3>
-          <p class="text-[11px] text-muted mt-0.5">100% on-device. Log your last period start date to auto-track cycle day, estimate your next period, and pair symptoms with Workout &amp; Focus support.</p>
+  return `<div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <section class="card p-4 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <h3 class="text-sm font-bold">Cycle &amp; Symptom Autoregulation</h3>
+          <p class="text-[11px] text-muted truncate">100% on-device · guides Workout RIR &amp; Support Mode</p>
         </div>
-        <button type="button" id="btn-period-today" class="px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-plum-500 text-white shrink-0 hover:opacity-90">Period Started Today</button>
+        <button type="button" id="btn-period-today" class="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-plum-500 text-white shrink-0 hover:opacity-90">Period Started Today</button>
       </div>
 
       <!-- Live Cycle Status -->
-      <div class="p-3.5 rounded-xl border ${st.configured ? 'border-plum-500/30 bg-plum-500/10' : 'border-theme surface-muted'} flex flex-wrap items-center justify-between gap-2">
+      <div class="p-3 rounded-xl border ${st.configured ? 'border-plum-500/30 bg-plum-500/10' : 'border-theme surface-muted'}">
         ${st.configured ? `
-          <div>
-            <div class="text-sm font-bold">Day ${st.cycleDay} of ${st.cycleLength} · <span class="capitalize text-plum-600 dark:text-purple-300">${phaseCap}</span>${st.isLateLuteal ? ' <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-warm-500/20 text-warm-600 dark:text-amber-300 font-semibold ml-1">Late-Luteal Window</span>' : ''}</div>
-            <div class="text-[11px] text-muted mt-0.5">Next expected period in <strong>${st.daysUntilNext} day${st.daysUntilNext === 1 ? '' : 's'}</strong>${st.isPersonalAvg ? ' (using your personal average)' : ' (ACOG/FIGO estimate)'}</div>
-          </div>
+          <div class="text-sm font-bold">Day ${st.cycleDay} of ${st.cycleLength} · <span class="capitalize text-plum-600 dark:text-purple-300">${phaseCap}</span>${st.isLateLuteal ? ' <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-warm-500/20 text-warm-600 dark:text-amber-300 font-semibold ml-1">Late-Luteal</span>' : ''}</div>
+          <div class="text-[11px] text-muted mt-0.5">Next period in <strong>${st.daysUntilNext}d</strong>${st.isPersonalAvg ? ' (personal avg)' : ' (ACOG/FIGO est.)'} · ${cur.note}</div>
         ` : `
-          <div class="text-xs text-muted">Enter your <strong>Last Period Start Date</strong> below (or tap <strong>Period Started Today</strong>) so Aviva can automatically calculate your cycle day &amp; phase each day.</div>
+          <div class="text-xs text-muted">Enter your <strong>Last Period Start</strong> below or tap <strong>Period Started Today</strong> to auto-track cycle day &amp; phase.</div>
         `}
       </div>
 
-      <!-- Period Date & Cycle Length Inputs -->
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-        <div>
-          <label class="block text-[11px] font-semibold text-muted mb-1">Last Period Start</label>
-          <input id="cy-start-date" type="date" value="${escapeHtml(cp.lastPeriodStart || '')}" class="w-full px-2.5 py-1.5 rounded-xl text-xs" />
+      <!-- Collapsible Cycle Dates & Length (auto-open until configured) -->
+      <details class="rounded-xl surface-muted border border-theme px-3 py-2" ${!st.configured ? 'open' : ''}>
+        <summary class="text-[11px] font-semibold text-muted cursor-pointer list-none select-none flex items-center justify-between">
+          <span>Cycle Dates &amp; Length</span>
+          <span class="text-accent">${cp.lastPeriodStart || 'Set date'} · ${cp.cycleLength || 28}d</span>
+        </summary>
+        <div class="grid grid-cols-3 gap-2 pt-2">
+          <div>
+            <label class="block text-[10px] font-semibold text-muted mb-0.5">Last Period</label>
+            <input id="cy-start-date" type="date" value="${escapeHtml(cp.lastPeriodStart || '')}" class="w-full px-2 py-1 rounded-lg text-xs" />
+          </div>
+          <div>
+            <label class="block text-[10px] font-semibold text-muted mb-0.5">Cycle (d)</label>
+            <input id="cy-len" type="number" min="21" max="45" value="${cp.cycleLength || 28}" class="w-full px-2 py-1 rounded-lg text-xs" />
+          </div>
+          <div>
+            <label class="block text-[10px] font-semibold text-muted mb-0.5">Period (d)</label>
+            <input id="cy-plen" type="number" min="2" max="10" value="${cp.periodLength || 5}" class="w-full px-2 py-1 rounded-lg text-xs" />
+          </div>
         </div>
-        <div>
-          <label class="block text-[11px] font-semibold text-muted mb-1">Cycle Length (days)</label>
-          <input id="cy-len" type="number" min="21" max="45" value="${cp.cycleLength || 28}" class="w-full px-2.5 py-1.5 rounded-xl text-xs" />
-        </div>
-        <div>
-          <label class="block text-[11px] font-semibold text-muted mb-1">Period Length (days)</label>
-          <input id="cy-plen" type="number" min="2" max="10" value="${cp.periodLength || 5}" class="w-full px-2.5 py-1.5 rounded-xl text-xs" />
-        </div>
+      </details>
+
+      <!-- Phase Override + Symptoms -->
+      <div class="grid grid-cols-4 gap-1.5">${Object.keys(phases).map(p => `<button type="button" data-phase="${p}" class="py-1.5 rounded-lg text-[11px] font-semibold capitalize border ${phaseKey === p ? 'bg-plum-500 text-white border-plum-500' : 'border-theme surface-muted'}">${p}</button>`).join('')}</div>
+
+      <div class="flex flex-wrap gap-1.5">
+        ${CYCLE_SYMPTOM_OPTIONS.map(sym => {
+          const on = (cp.todaySymptoms || []).includes(sym);
+          return `<button type="button" data-cy-sym="${escapeHtml(sym)}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${on ? 'bg-accent text-white border-transparent' : 'border-theme surface-muted text-muted'}">${on ? '✓ ' : ''}${escapeHtml(sym)}</button>`;
+        }).join('')}
       </div>
 
-      <!-- Manual Phase Override -->
-      <div>
-        <div class="text-[11px] font-semibold text-muted mb-1.5">Current Phase ${st.configured ? '(auto-calculated · tap to override)' : '(manual pick)'}</div>
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">${Object.keys(phases).map(p => `<button type="button" data-phase="${p}" class="py-2 rounded-xl text-xs font-semibold capitalize border ${phaseKey === p ? 'bg-plum-500 text-white border-plum-500' : 'border-theme surface-muted'}">${p}</button>`).join('')}</div>
-      </div>
-
-      <!-- Evidence-Based Symptom Check-In -->
-      <div>
-        <div class="text-[11px] font-semibold text-muted mb-1.5">Today's Symptoms (guides Workout RIR &amp; Support Mode)</div>
-        <div class="flex flex-wrap gap-1.5">
-          ${CYCLE_SYMPTOM_OPTIONS.map(sym => {
-            const on = (cp.todaySymptoms || []).includes(sym);
-            return `<button type="button" data-cy-sym="${escapeHtml(sym)}" class="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${on ? 'bg-accent text-white border-transparent' : 'border-theme surface-muted text-muted'}">${on ? '✓ ' : ''}${escapeHtml(sym)}</button>`;
-          }).join('')}
-        </div>
-      </div>
-
-      <p class="text-xs text-muted p-3 rounded-xl surface-muted leading-relaxed">${cur.note}</p>
-      <textarea id="cycle-notes" rows="2" placeholder="Optional energy, sleep, or med effectiveness notes..." class="w-full p-3 rounded-xl text-sm">${escapeHtml(state.cycleNotes || '')}</textarea>
+      <textarea id="cycle-notes" rows="2" placeholder="Optional energy, sleep, or med effectiveness notes..." class="w-full p-2.5 rounded-xl text-xs">${escapeHtml(state.cycleNotes || '')}</textarea>
       <div class="flex flex-wrap gap-2">
-        <button type="button" id="save-cycle" class="px-4 py-2 rounded-xl text-xs font-semibold bg-accent text-white">Save Check-In</button>
-        <button type="button" id="sync-cycle-mode" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-accent-soft text-accent">Apply ${SUPPORT_MODES[recMode].label} Support Across Tabs</button>
+        <button type="button" id="save-cycle" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-accent text-white">Save Check-In</button>
+        <button type="button" id="sync-cycle-mode" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-accent-soft text-accent">Apply ${SUPPORT_MODES[recMode].label} Support</button>
       </div>
     </section>
 
-    <section class="card p-5 space-y-3">
+    <section class="card p-4 space-y-2.5 self-start">
       <div class="flex items-center justify-between">
         <h3 class="text-sm font-bold">Cycle &amp; Symptom Log (${(state.cycleLog || []).length})</h3>
         ${cp.periodStarts.length ? `<span class="text-[11px] text-muted">${cp.periodStarts.length} period${cp.periodStarts.length === 1 ? '' : 's'} tracked</span>` : ''}
       </div>
-      <div class="space-y-2 max-h-64 overflow-y-auto">
+      <div class="space-y-1.5 max-h-56 overflow-y-auto">
         ${(state.cycleLog || []).length === 0 ? `<p class="text-xs text-muted">No logs yet. Log your period start date or symptoms to build your personal pattern.</p>` : state.cycleLog.map((cl, idx) => `
-          <div class="p-2.5 rounded-xl surface-muted text-xs space-y-1">
+          <div class="p-2 rounded-xl surface-muted text-xs space-y-1">
             <div class="flex justify-between items-center font-semibold capitalize">
               <span>${escapeHtml(cl.phase || 'Log')}${cl.cycleDay ? ` · Day ${cl.cycleDay}` : ''}</span>
               <div class="flex items-center gap-2 text-muted font-normal">
@@ -8070,9 +8855,7 @@ function renderWelCycle() {
           </div>
         `).join('')}
       </div>
-      <div class="p-3 rounded-xl border border-theme text-[11px] text-muted leading-relaxed">
-        <strong>How this data is used:</strong> Stored locally on your device only. Your period start date calculates today's Cycle Day &amp; next expected period; logged symptoms (like cramps, fatigue, or brain fog) inform Workout readiness (suggesting 1–2 extra RIR) and optional Gentle Support Mode.
-      </div>
+      <p class="text-[10px] text-muted pt-2 border-t border-theme leading-snug"><strong>Local only:</strong> Period dates estimate Cycle Day &amp; next period; symptoms adjust Workout RIR and optional Gentle Support Mode.</p>
     </section>
     <div class="lg:col-span-2">${renderAppleHealthCard('cycle')}</div>
   </div>`;
@@ -8326,7 +9109,7 @@ function viewYou() {
     </div>`;
 }
 function renderYouCoach() {
-  const chips = ["I'm paralyzed — pick 1 tiny thing", 'What should I eat for my goal?', "What's due for school?", 'Check my workout'];
+  const chips = ['Best way to hit my goals', "I'm paralyzed — pick 1 tiny thing", 'What should I eat for my goal?', "What's due for school?"];
   return `
     <section class="card p-4 sm:p-5 flex flex-col min-h-[440px]">
       <div class="flex items-center justify-between mb-2.5 pb-2 border-b border-theme">
@@ -8349,18 +9132,20 @@ function renderYouCoach() {
 
 function renderYouCal() {
   const activeNd = state.ndProfiles || ['adhd'];
-  return `<section class="card p-5 max-w-xl space-y-4">
+  return `<section class="card p-4 max-w-xl space-y-3">
     <div class="flex items-start justify-between gap-2">
       <div>
-        <h3 class="text-base font-bold">Saved Profile &amp; Neurodivergence Tailoring</h3>
-        <p class="text-xs text-muted mt-0.5">Saved locally in your browser &amp; included in JSON backups.</p>
+        <h3 class="text-sm font-bold">Saved Profile &amp; Executive-Function Tailoring</h3>
+        <p class="text-[11px] text-muted">Saved locally &amp; included in JSON backups.</p>
       </div>
-      <button id="btn-rerun-ob" class="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent shrink-0">Onboarding Wizard</button>
+      <button id="btn-rerun-ob" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-accent-soft text-accent shrink-0">Onboarding</button>
     </div>
-    <div><label class="block text-xs font-semibold text-muted mb-1">Name</label><input id="cal-name" type="text" value="${escapeHtml(state.user.name)}" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      <div><label class="block text-[11px] font-semibold text-muted mb-0.5">Name</label><input id="cal-name" type="text" value="${escapeHtml(state.user.name)}" class="w-full px-3 py-1.5 rounded-xl text-sm" /></div>
+      <div><label class="block text-[11px] font-semibold text-muted mb-0.5">Coaching Style</label><select id="cal-style" class="w-full px-3 py-1.5 rounded-xl text-sm">${Object.entries(COACHING_STYLES).map(([k, v]) => `<option value="${k}" ${state.user.coachingStyle === k ? 'selected' : ''}>${typeof v === 'string' ? v : v.label}</option>`).join('')}</select></div>
+    </div>
     <div>
-      <span class="block text-xs font-semibold text-muted mb-0.5">Clinical Support Focus (click to toggle)</span>
-      <p class="text-[10px] text-muted mb-1.5">Selects evidence-based UI &amp; executive-function accommodations (DSM-5-TR / ICD-11 traits; not a diagnostic tool).</p>
+      <span class="block text-[11px] font-semibold text-muted mb-1">Clinical Support Focus <span class="font-normal">(DSM-5-TR / ICD-11 traits; not diagnostic)</span></span>
       <div class="flex flex-wrap gap-1.5">
         ${Object.entries(ND_PROFILES).map(([k, p]) => {
           const on = activeNd.includes(k);
@@ -8369,19 +9154,18 @@ function renderYouCal() {
       </div>
     </div>
     <div>
-      <label class="block text-xs font-semibold text-muted mb-1">Primary Executive Function Focus <span class="font-normal">(BRIEF-A / Barkley)</span></label>
-      <select id="cal-brain" class="w-full px-3 py-2 rounded-xl text-sm">${Object.entries(BRAIN_TYPES).map(([k, v]) => `<option value="${k}" ${(state.user.brainType || 'time_management') === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select>
+      <label class="block text-[11px] font-semibold text-muted mb-0.5">Primary Executive Function Focus <span class="font-normal">(BRIEF-A / Barkley)</span></label>
+      <select id="cal-brain" class="w-full px-3 py-1.5 rounded-xl text-sm">${Object.entries(BRAIN_TYPES).map(([k, v]) => `<option value="${k}" ${(state.user.brainType || 'time_management') === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select>
       <p id="cal-brain-desc" class="text-[11px] text-muted mt-1 leading-snug">${escapeHtml((BRAIN_TYPES[state.user.brainType] || BRAIN_TYPES.time_management).desc)}</p>
     </div>
-    <div><label class="block text-xs font-semibold text-muted mb-1">Coaching Style</label><select id="cal-style" class="w-full px-3 py-2 rounded-xl text-sm">${Object.entries(COACHING_STYLES).map(([k, v]) => `<option value="${k}" ${state.user.coachingStyle === k ? 'selected' : ''}>${typeof v === 'string' ? v : v.label}</option>`).join('')}</select></div>
-    <div class="grid grid-cols-2 gap-3">
-      <div><label class="block text-xs font-semibold text-muted mb-1">Medication Check-In</label><select id="cal-med" class="w-full px-3 py-2 rounded-xl text-sm">${['Not logged today', 'Taken', 'Skipped / Off day', 'No meds'].map(v => `<option ${state.user.medCheck === v ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-      <div><label class="block text-xs font-semibold text-muted mb-1">Sleep Goal (hrs)</label><input id="cal-sleep" type="number" step="0.5" value="${state.user.sleepGoalHrs}" class="w-full px-3 py-2 rounded-xl text-sm" /></div>
+    <div class="grid grid-cols-2 gap-2.5">
+      <div><label class="block text-[11px] font-semibold text-muted mb-0.5">Medication Check-In</label><select id="cal-med" class="w-full px-3 py-1.5 rounded-xl text-sm">${['Not logged today', 'Taken', 'Skipped / Off day', 'No meds'].map(v => `<option ${state.user.medCheck === v ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+      <div><label class="block text-[11px] font-semibold text-muted mb-0.5">Sleep Goal (hrs)</label><input id="cal-sleep" type="number" step="0.5" value="${state.user.sleepGoalHrs}" class="w-full px-3 py-1.5 rounded-xl text-sm" /></div>
     </div>
     <div class="flex flex-wrap gap-2 pt-2 border-t border-theme">
-      <button id="save-cal" class="px-5 py-2 rounded-xl text-sm font-semibold bg-accent text-white">Save Profile</button>
-      <button id="cal-go-wk-setup" class="px-3.5 py-2 rounded-xl text-xs font-semibold surface-muted">Body &amp; Gym Setup →</button>
-      <button id="cal-go-meals" class="px-3.5 py-2 rounded-xl text-xs font-semibold surface-muted">Nutrition Goals →</button>
+      <button id="save-cal" class="px-4 py-1.5 rounded-xl text-xs font-semibold bg-accent text-white">Save Profile</button>
+      <button id="cal-go-wk-setup" class="px-3 py-1.5 rounded-xl text-xs font-semibold surface-muted">Body &amp; Gym →</button>
+      <button id="cal-go-meals" class="px-3 py-1.5 rounded-xl text-xs font-semibold surface-muted">Nutrition →</button>
     </div>
   </section>`;
 }
@@ -8389,35 +9173,37 @@ function renderYouCal() {
 function renderYouSettings() {
   const qh = state.quietHours || { enabled: true, start: '22:00', end: '08:00' };
   const itemCount = state.tasks.length + state.meals.length + state.assignments.length + (state.workoutHistory || []).length;
-  return `<section class="card p-5 max-w-xl space-y-4">
-    <h3 class="text-base font-bold">Appearance, Accessibility &amp; Data</h3>
-    <div class="p-3 rounded-xl surface-muted border border-theme flex items-center justify-between gap-3">
+  return `<section class="card p-4 max-w-xl space-y-3">
+    <h3 class="text-sm font-bold">Appearance, Accessibility &amp; Data</h3>
+    <div class="p-2.5 rounded-xl surface-muted border border-theme flex items-center justify-between gap-3">
       <div class="min-w-0">
         <div class="text-xs font-bold">Auto-Theme (Smart Switching)</div>
         <div class="text-[11px] text-muted truncate">${state.user.autoTheme ? (() => { const ei = getEffectiveThemeInfo(); const tm = ND_THEMES.find(x => x.id === ei.theme); return `Active: ${tm ? tm.label : ei.theme} — ${ei.reason}`; })() : 'Adapts to quiet hours, energy, dyslexia &amp; active tab'}</div>
       </div>
       <input id="set-auto-theme" type="checkbox" ${state.user.autoTheme ? 'checked' : ''} class="rounded shrink-0" />
     </div>
-    <div><label class="block text-xs font-semibold text-muted mb-2">Color Theme (${ND_THEMES.length} ND-friendly palettes)</label><div class="grid grid-cols-3 gap-2">${ND_THEMES.map(t => `<button data-set-theme="${t.id}" class="p-2.5 rounded-xl text-left border transition ${state.user.theme === t.id ? 'border-slate-800 dark:border-white bg-accent-soft' : 'border-theme surface-muted'}"><div class="flex items-center gap-1.5 text-xs font-semibold"><span class="w-3 h-3 rounded-full shrink-0" style="background:${t.color}"></span><span class="truncate">${t.label}</span></div><div class="text-[10px] text-muted mt-0.5 truncate">${t.desc}</div></button>`).join('')}</div></div>
-    <label class="flex items-center justify-between text-sm cursor-pointer"><span>Dark Mode</span><input id="s-dark" type="checkbox" ${state.user.darkMode ? 'checked' : ''} class="rounded" /></label>
-    <label class="flex items-center justify-between text-sm cursor-pointer"><span>Reduced Motion</span><input id="s-motion" type="checkbox" ${state.user.reducedMotion ? 'checked' : ''} class="rounded" /></label>
-    <label class="flex items-center justify-between text-sm cursor-pointer"><span>Larger Text (Accessibility)</span><input id="s-font" type="checkbox" ${state.user.fontSize === 'large' ? 'checked' : ''} class="rounded" /></label>
-    <label class="flex items-center justify-between text-sm cursor-pointer"><span>Gentle Reminders (In-App)</span><input id="s-notif" type="checkbox" ${state.user.notificationsEnabled ? 'checked' : ''} class="rounded" /></label>
-    <div class="p-3 rounded-xl surface-muted space-y-2">
-      <label class="flex items-center justify-between text-xs font-semibold cursor-pointer"><span>Quiet Hours (mute nudges)</span><input id="s-qh-on" type="checkbox" ${qh.enabled ? 'checked' : ''} class="rounded" /></label>
-      <div class="flex items-center gap-2 text-xs text-muted">
+    <div><label class="block text-[11px] font-semibold text-muted mb-1.5">Color Theme (${ND_THEMES.length} palettes)</label><div class="grid grid-cols-3 gap-1.5">${ND_THEMES.map(t => `<button data-set-theme="${t.id}" class="p-2 rounded-xl text-left border transition ${state.user.theme === t.id ? 'border-slate-800 dark:border-white bg-accent-soft' : 'border-theme surface-muted'}"><div class="flex items-center gap-1.5 text-xs font-semibold"><span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${t.color}"></span><span class="truncate">${t.label}</span></div></button>`).join('')}</div></div>
+    <div class="grid grid-cols-2 gap-2 text-xs">
+      <label class="flex items-center justify-between p-2 rounded-lg surface-muted cursor-pointer"><span>Dark Mode</span><input id="s-dark" type="checkbox" ${state.user.darkMode ? 'checked' : ''} class="rounded" /></label>
+      <label class="flex items-center justify-between p-2 rounded-lg surface-muted cursor-pointer"><span>Reduced Motion</span><input id="s-motion" type="checkbox" ${state.user.reducedMotion ? 'checked' : ''} class="rounded" /></label>
+      <label class="flex items-center justify-between p-2 rounded-lg surface-muted cursor-pointer"><span>Larger Text</span><input id="s-font" type="checkbox" ${state.user.fontSize === 'large' ? 'checked' : ''} class="rounded" /></label>
+      <label class="flex items-center justify-between p-2 rounded-lg surface-muted cursor-pointer"><span>Reminders</span><input id="s-notif" type="checkbox" ${state.user.notificationsEnabled ? 'checked' : ''} class="rounded" /></label>
+    </div>
+    <div class="p-2.5 rounded-xl surface-muted flex flex-wrap items-center justify-between gap-2">
+      <label class="flex items-center gap-2 text-xs font-semibold cursor-pointer"><input id="s-qh-on" type="checkbox" ${qh.enabled ? 'checked' : ''} class="rounded" /><span>Quiet Hours</span></label>
+      <div class="flex items-center gap-1.5 text-xs text-muted">
         <input id="s-qh-start" type="time" value="${escapeHtml(qh.start || '22:00')}" class="px-2 py-1 rounded-lg text-xs" />
-        <span>to</span>
+        <span>–</span>
         <input id="s-qh-end" type="time" value="${escapeHtml(qh.end || '08:00')}" class="px-2 py-1 rounded-lg text-xs" />
       </div>
     </div>
-    <div class="pt-3 border-t border-theme grid grid-cols-1 sm:grid-cols-3 gap-2">
-      <button id="export-json" class="py-2 rounded-xl text-xs font-semibold surface-muted">Download Backup</button>
-      <button id="import-json" class="py-2 rounded-xl text-xs font-semibold surface-muted">Import Backup</button>
-      <button id="reset-json" class="py-2 rounded-xl text-xs font-semibold text-terra-600 bg-terra-500/15">Reset All</button>
+    <div class="pt-2.5 border-t border-theme grid grid-cols-3 gap-2">
+      <button id="export-json" class="py-1.5 rounded-xl text-xs font-semibold surface-muted">Backup</button>
+      <button id="import-json" class="py-1.5 rounded-xl text-xs font-semibold surface-muted">Import</button>
+      <button id="reset-json" class="py-1.5 rounded-xl text-xs font-semibold text-terra-600 bg-terra-500/15">Reset All</button>
     </div>
-    <div class="text-[11px] text-muted flex flex-wrap justify-between gap-2 pt-1">
-      <span>Aviva v1.0 · ${itemCount} tracked items saved locally</span>
+    <div class="text-[11px] text-muted flex flex-wrap justify-between gap-2">
+      <span>Aviva · ${itemCount} local items</span>
       <span>Last backup: ${escapeHtml(state.lastBackupDate || 'Not yet')}</span>
     </div>
     <p class="text-[10px] text-muted leading-snug pt-2 border-t border-theme">Aviva is a self-guided wellness tool, not medical or mental-health care. If you're in crisis in the US, call or text <strong>988</strong> (or your local emergency number).</p>
